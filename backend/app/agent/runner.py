@@ -13,8 +13,7 @@ from ..db.base import _now
 from ..llm import get_model_name
 from . import config
 from .executor import AgentExecutor
-from .planner import build_plan_llm
-from .streaming import PausedForApproval, parse_kb_ids
+from .graph import emit_task_started
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +174,11 @@ class TaskRunner(AgentExecutor):
             db.append_event(
                 task_id,
                 "task.resumed",
-                {"reason": "approval_resolved", "model": get_model_name()},
+                {
+                    "reason": "approval_resolved",
+                    "model": get_model_name(),
+                    "engine": "langgraph",
+                },
             )
             try:
                 self._resume_after_approval(task_id, task, checkpoint)
@@ -185,44 +188,9 @@ class TaskRunner(AgentExecutor):
                 db.append_event(task_id, "task.failed", {"error": str(exc)})
             return
 
-        db.update_task(task_id, status="running")
-        db.append_event(
-            task_id,
-            "task.started",
-            {
-                "model": get_model_name(),
-                "retry_count": getattr(task, "retry_count", 0) or 0,
-            },
-        )
-
         try:
-            db.set_checkpoint(task_id, None)
-            db.set_pending_approval(task_id, None)
-
-            kb_ids = parse_kb_ids(task.kb_ids_json)
-            plan_usage: dict[str, Any] = {}
-            plan, plan_source = build_plan_llm(
-                task.input, kb_ids, usage_out=plan_usage
-            )
-            self._account_plan_llm(task_id, task, plan_usage)
-            self._persist_plan(task_id, plan, source=plan_source, revised=False)
-
-            state = {
-                "plan": plan,
-                "kb_ids": kb_ids,
-                "collected_sources": [],
-                "observations": [],
-                "total_usage": {
-                    "input_tokens": int(plan_usage.get("input_tokens") or 0),
-                    "output_tokens": int(plan_usage.get("output_tokens") or 0),
-                    "total_tokens": int(plan_usage.get("total_tokens") or 0),
-                },
-                "replan_round": 0,
-                "answer": "",
-            }
-            self._run_outer_loop(task_id, task, state)
-        except PausedForApproval:
-            return
+            emit_task_started(task_id, task)
+            self._run_agent_graph(task_id)
         except Exception as exc:  # noqa: BLE001
             logger.exception("任务 %s 执行失败", task_id)
             db.update_task(task_id, status="failed", error=str(exc))

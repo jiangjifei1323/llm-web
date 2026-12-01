@@ -145,18 +145,23 @@
 4. **简单路径优先**：分类器判定为「无需工具的短问答」时，走现有一次补全，避免 Agent 固定开销。
 5. **安全默认关闭写操作**：高风险工具需显式启用 + HITL；默认工具集只读、无副作用。
 
-### 4.3 框架选型建议
+### 4.3 框架选型（已落地）
 
 项目已使用 **LangChain + OpenAI 兼容 ChatOpenAI**，且部署在自有 FastAPI / PostgreSQL 上。
 
-| 方案 | 适用 | 建议 |
+| 方案 | 适用 | 现状 |
 |---|---|---|
-| 自研循环 + `bind_tools` | 完全掌控，依赖少 | **一期推荐**：循环清晰、易对齐现有落库与鉴权 |
-| LangChain `create_agent` | 标准 tool loop + middleware | 二期可引入，减少样板代码 |
-| LangGraph 显式图 | 复杂分支、持久化 checkpoint、HITL | 任务状态变复杂后再上，避免一期过度设计 |
-| OpenAI Agents SDK | 与 OpenAI 生态深度绑定 | 与多厂商兼容目标冲突，不作为主依赖 |
+| 自研循环 + `bind_tools` | 一期原型 | 已被 LangGraph 内核替换 |
+| LangGraph 显式图 | 编排 / HITL `interrupt` / 图内恢复 | **已采用（A 方案）** |
+| LangChain `create_agent` | 标准 tool loop | 未采用 |
+| OpenAI Agents SDK | OpenAI 深度绑定 | 不采用 |
 
-**一期结论：自研 Orchestrator + LangChain 模型/工具绑定；状态与事件落自有表。** 不把运行时生命期交给第三方图引擎。
+**当前结论（A 方案：换内核、保外壳）：**
+
+- 编排内核：`app/agent/graph/`（StateGraph：`plan → model ⇄ tools → replan_gate → replan|finalize`）
+- HITL：图内 `interrupt` + `Command(resume=…)`；对外仍写 `checkpoint_json` / `pending_approval_json` 与 `approval.required` SSE
+- 外壳不变：`TaskRunner` 队列、`/api/messages/stream`、`POST .../approvals`、工具注册表、事件表
+- Checkpointer：进程内 `MemorySaver`；进程重启后审批续跑走 DB checkpoint 冷恢复
 
 ---
 
@@ -486,14 +491,14 @@ created → running ⇄ awaiting_approval → running
 
 | 主流能力 | 本设计落点 | 落地状态 |
 |---|---|---|
-| ReAct / tool loop | Executor 内核 | ✅ |
-| Plan-and-Execute | Planner + Replanner 外壳 | ✅ |
+| ReAct / tool loop | LangGraph `model` / `tools` 节点 | ✅ |
+| Plan-and-Execute | Planner + Replanner 节点 | ✅ |
 | Agentic RAG | `kb_search` 工具化 | ✅ |
-| HITL | `awaiting_approval` + 审批 API | ✅ |
+| HITL | `interrupt` + `awaiting_approval` + 审批 API | ✅ |
 | Streaming observability | `agent_events` + SSE | ✅ |
 | Multi-agent | M3 可选 | ⏳ |
-| LangGraph persistence | 一期自建任务表；复杂度上升后再评估引入 | ⏳ 未引入 |
+| LangGraph persistence | 图内 MemorySaver + 对外自建任务表；未上 Postgres checkpointer | ✅ 部分 |
 
 ---
 
-文档版本：v0.2（与仓库实现对齐；M0–M2 已落地，M3 为 backlog）。
+文档版本：v0.3（LangGraph A 方案：换内核、保外壳；M0–M2 已落地，M3 为 backlog）。
