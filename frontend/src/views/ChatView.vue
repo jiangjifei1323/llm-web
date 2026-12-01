@@ -203,10 +203,7 @@ async function submit() {
           sessionStorage.setItem(CONVERSATION_KEY, meta.conversationId)
         }
         if (meta.taskId) activeTaskId.value = meta.taskId
-        if (meta.sources && meta.sources.length) {
-          const reply = messages.value[replyIndex]
-          if (reply) reply.sources = meta.sources
-        }
+        // 参考资料等 done 再展示，流式过程中不挂 sources
       },
       onDelta: (delta) => {
         const reply = messages.value[replyIndex]

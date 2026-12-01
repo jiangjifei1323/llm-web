@@ -35,6 +35,16 @@ function excerpt(text: string, max = 160): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat
 }
 
+/** 仅展示知识库召回；无 kb 命中则不渲染参考资料区 */
+function kbSources(sources: ChatMessage['sources']) {
+  if (!sources?.length) return []
+  return sources.filter(
+    (s) =>
+      (typeof s.kb_id === 'number' || s.type === 'kb' || (!s.url && !!s.filename)) &&
+      (typeof s.score !== 'number' || s.score > 0),
+  )
+}
+
 defineExpose({ scrollToBottom })
 </script>
 
@@ -101,35 +111,37 @@ defineExpose({ scrollToBottom })
             {{ msg.content || (loading && index === messages.length - 1 ? '思考中…' : '') }}
           </template>
 
-          <details v-if="msg.sources && msg.sources.length" class="sources">
-            <summary>
-              <span class="sources-label">参考资料 {{ msg.sources.length }} 条</span>
-              <span class="sources-hint">回答依据的知识库 / 网页来源</span>
-            </summary>
-            <ol class="sources-list">
-              <li v-for="(src, si) in msg.sources" :key="si" class="source-item">
-                <div class="source-head">
-                  <span class="source-index">[{{ si + 1 }}]</span>
-                  <a
-                    v-if="src.url"
-                    class="source-name source-link"
-                    :href="src.url"
-                    :title="src.url"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >{{ src.title || src.filename || src.url }}</a>
-                  <span v-else class="source-name" :title="src.filename">{{ src.filename }}</span>
-                  <span
-                    v-if="typeof src.score === 'number' && !Number.isNaN(src.score)"
-                    class="source-score"
-                  >相关度 {{ Math.round(src.score * 100) }}%</span>
-                </div>
-                <p v-if="src.content" class="source-content" :title="src.content">
-                  {{ excerpt(src.content) }}
-                </p>
-              </li>
-            </ol>
-          </details>
+          <template v-for="refs in [kbSources(msg.sources)]" :key="`refs-${index}`">
+            <details v-if="refs.length" class="sources">
+              <summary>
+                <span class="sources-label">参考资料 {{ refs.length }} 条</span>
+                <span class="sources-hint">知识库召回依据</span>
+              </summary>
+              <ol class="sources-list">
+                <li v-for="(src, si) in refs" :key="si" class="source-item">
+                  <div class="source-head">
+                    <span class="source-index">[{{ si + 1 }}]</span>
+                    <a
+                      v-if="src.url"
+                      class="source-name source-link"
+                      :href="src.url"
+                      :title="src.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >{{ src.title || src.filename || src.url }}</a>
+                    <span v-else class="source-name" :title="src.filename">{{ src.filename }}</span>
+                    <span
+                      v-if="typeof src.score === 'number' && !Number.isNaN(src.score)"
+                      class="source-score"
+                    >相关度 {{ Math.round(src.score * 100) }}%</span>
+                  </div>
+                  <p v-if="src.content" class="source-content" :title="src.content">
+                    {{ excerpt(src.content) }}
+                  </p>
+                </li>
+              </ol>
+            </details>
+          </template>
         </div>
       </div>
     </div>

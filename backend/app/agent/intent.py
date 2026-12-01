@@ -13,7 +13,7 @@ from ..llm import chat_completion, is_configured
 logger = logging.getLogger(__name__)
 
 Mode = Literal["chat", "agent"]
-Source = Literal["forced", "keyword", "llm", "fallback"]
+Source = Literal["keyword", "llm", "fallback"]
 
 
 @dataclass(frozen=True)
@@ -157,23 +157,8 @@ def _fallback(text: str, reason: str) -> IntentResult:
     return IntentResult("chat", need_kb, "fallback", reason)
 
 
-def resolve_intent(message: str, requested: str = "auto") -> IntentResult:
-    """对外入口：forced mode 或 关键字 → LLM。"""
-    mode = (requested or "auto").strip().lower()
-    if mode == "agent":
-        kb = bool(_KB_EXPLICIT.search(message or ""))
-        return IntentResult("agent", kb, "forced", "请求指定 agent")
-    if mode == "chat":
-        # 仍用关键字判断是否值得检索；不强制二次 LLM
-        kw = classify_by_keywords(message)
-        if kw is not None and kw.mode == "chat":
-            return IntentResult("chat", kw.need_knowledge, "forced", "请求指定 chat")
-        text = (message or "").strip()
-        need_kb = bool(_KB_EXPLICIT.search(text)) or (
-            not _CHITCHAT.match(text) and len(text) >= 6
-        )
-        return IntentResult("chat", need_kb, "forced", "请求指定 chat")
-
+def resolve_intent(message: str) -> IntentResult:
+    """对外入口：关键字快判 → 不确定时 LLM。"""
     kw = classify_by_keywords(message)
     if kw is not None:
         return kw

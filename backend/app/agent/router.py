@@ -11,26 +11,22 @@ _MAX_AUTO_KBS = 10
 
 def needs_agent(message: str) -> bool:
     """便捷判断；热路径请用 resolve_route，避免重复调用。"""
-    return resolve_intent(message, "auto").mode == "agent"
+    return resolve_intent(message).mode == "agent"
 
 
 def needs_knowledge(message: str) -> bool:
     """便捷判断；热路径请用 resolve_route，避免重复调用。"""
-    return resolve_intent(message, "auto").need_knowledge
+    return resolve_intent(message).need_knowledge
 
 
-def resolve_mode(requested: str, message: str, kb_ids: list[int] | None = None) -> str:
-    """返回实际模式：chat | agent。kb_ids 参数已废弃，仅保留签名兼容。"""
-    _ = kb_ids
-    return resolve_intent(message, requested or "auto").mode
+def resolve_mode(message: str) -> str:
+    """返回实际模式：chat | agent。"""
+    return resolve_intent(message).mode
 
 
-def resolve_route(
-    message: str, requested: str = "auto", kb_ids: list[int] | None = None
-) -> IntentResult:
-    """完整意图结果（mode + 是否检索知识库 + 判定来源）。kb_ids 已废弃。"""
-    _ = kb_ids
-    return resolve_intent(message, requested or "auto")
+def resolve_route(message: str) -> IntentResult:
+    """完整意图结果（mode + 是否检索知识库 + 判定来源）。"""
+    return resolve_intent(message)
 
 
 def auto_kb_ids_for_user(
@@ -45,7 +41,7 @@ def auto_kb_ids_for_user(
     传入 need_knowledge 时可跳过再次意图识别（与上游 resolve_route 共用一次结果）。
     """
     if need_knowledge is None:
-        need_knowledge = resolve_intent(message, "auto").need_knowledge
+        need_knowledge = resolve_intent(message).need_knowledge
     if not need_knowledge:
         return []
     rows = db.list_knowledge_bases(user_id)

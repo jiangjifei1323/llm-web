@@ -84,7 +84,6 @@ def iter_chat_unified_events(
         "delta": "",
         "model": get_model_name(),
         "conversation_id": conversation_id,
-        "sources": sources,
     }
 
     message_id = db.save_chat_round_with_id(
@@ -135,6 +134,8 @@ def iter_chat_unified_events(
             "input_tokens": usage.input_tokens,
             "output_tokens": usage.output_tokens,
             "total_tokens": usage.total_tokens,
+            # 回答结束后再下发，前端据此展示参考资料
+            "sources": sources,
         }
     except GeneratorExit:
         flush()

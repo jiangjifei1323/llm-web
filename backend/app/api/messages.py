@@ -32,7 +32,7 @@ def message_stream(
     """统一 SSE：自动判断 chat/agent，事件信封含 type=meta|delta|agent|done|error。"""
     conversation_id = req.conversation_id or db.new_conversation_id()
     check_conversation_access(conversation_id, user)
-    intent = resolve_route(req.message, "auto")
+    intent = resolve_route(req.message)
     mode = intent.mode
 
     task_id: str | None = None

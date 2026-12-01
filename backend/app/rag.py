@@ -2,9 +2,11 @@
 
 对调用方保证不抛异常：embedding 失败返回空结果（问答照常进行，只是没有参考资料），
 rerank 未配置或调用失败时降级为按向量相似度排序。
+相关度低于阈值时视为未召回：不注入提示词，前端也不展示参考资料。
 """
 
 import logging
+import os
 
 from . import db
 from .llm import embed_text, rerank
@@ -16,6 +18,13 @@ _CANDIDATES_PER_KB = 8
 
 # 最终注入提示词的参考资料条数
 FINAL_TOP_K = 4
+
+# 低于此相关度的片段丢弃；全部不达标则返回空（无召回）
+try:
+    MIN_RELEVANCE_SCORE = float(os.getenv("RAG_MIN_SCORE", "0.35").strip() or "0.35")
+except ValueError:
+    MIN_RELEVANCE_SCORE = 0.35
+MIN_RELEVANCE_SCORE = min(1.0, max(0.0, MIN_RELEVANCE_SCORE))
 
 
 def _vector_search(query: str, kb_ids: list[int]) -> list[dict]:
@@ -58,11 +67,27 @@ def _rerank_scored(
         return None
 
 
+def _filter_by_score(sources: list[dict]) -> list[dict]:
+    """只保留达到相关度阈值的片段；一个都没有则视为无召回。"""
+    kept = [
+        s
+        for s in sources
+        if isinstance(s.get("score"), (int, float)) and float(s["score"]) >= MIN_RELEVANCE_SCORE
+    ]
+    if sources and not kept:
+        logger.info(
+            "知识库候选 %d 条均低于阈值 %.2f，本轮按未召回处理",
+            len(sources),
+            MIN_RELEVANCE_SCORE,
+        )
+    return kept
+
+
 def retrieve(query: str, kb_ids: list[int]) -> list[dict]:
     """检索与 query 最相关的知识块，返回至多 FINAL_TOP_K 条 source。
 
     每项含 content / document_id / filename / kb_id / score。
-    kb_ids 为空或检索失败时返回空列表。
+    kb_ids 为空、检索失败或相关度均不达标时返回空列表。
     """
     if not kb_ids:
         return []
@@ -75,10 +100,12 @@ def retrieve(query: str, kb_ids: list[int]) -> list[dict]:
         return []
 
     if len(candidates) <= FINAL_TOP_K:
-        return [_to_source(c, 1.0 - c["distance"]) for c in candidates]
+        raw = [_to_source(c, 1.0 - c["distance"]) for c in candidates]
+        return _filter_by_score(raw)
 
     scored = _rerank_scored(query, candidates)
     if scored is None:
         scored = [(c, 1.0 - c["distance"]) for c in candidates[:FINAL_TOP_K]]
     scored.sort(key=lambda pair: pair[1], reverse=True)
-    return [_to_source(c, s) for c, s in scored[:FINAL_TOP_K]]
+    raw = [_to_source(c, s) for c, s in scored[:FINAL_TOP_K]]
+    return _filter_by_score(raw)
