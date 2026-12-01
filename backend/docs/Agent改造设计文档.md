@@ -1,27 +1,29 @@
 # 问答接口 → 任务型 Agent 改造设计文档
 
-- 状态：M2 已落地（HITL + 外部工具 + 审计导出）
-- 日期：2026-11-23
+- 状态：**M0–M2 已落地**（任务执行 / 规划重试 / HITL / 外部工具 / 审计）；M3 未开始
+- 日期：2026-11-23（文档对齐修订：2026-12-01）
 - 范围：后端 Agent API + 前端模式/审批 + 管理后台 Agent 统计
 - 配套现状文档：[功能清单](功能清单.md)、[接口文档](接口文档.md)
+
+> 本文保留设计推演与能力地图，便于后续演进；**实现事实以功能清单与接口文档为准**。文末「待评审决策」已按当前实现对齐为「已定结论」。
 
 ---
 
 ## 1. 背景与目标
 
-### 1.1 现状
+### 1.1 改造前现状（背景）
 
-当前后端问答是「单轮/多轮对话 + 可选知识库 RAG」：
+改造前后端问答是「单轮/多轮对话 + 可选知识库 RAG」：
 
 1. 组装 system / history / user message；
 2. 若带 `kb_ids`，先向量召回 + rerank，把资料注入 system；
 3. 一次调用大模型，流式或非流式返回文本。
 
-本质是 **RAG 增强的聊天补全**，模型只能「读知识、写文字」，不能主动调用外部能力、不能拆解多步任务、不能在中途根据工具结果改计划。
+本质是 **RAG 增强的聊天补全**。当前仓库已在此之上增加独立 `/api/agent` 任务路径；简单问答仍走 `/api/chat`（含可选 RAG）。
 
 ### 1.2 目标
 
-把 `/api/chat` 从「回答问题」升级为「完成任务」的 **Agent 入口**：
+在保留 `/api/chat` 简单问答的同时，新增独立 **Agent 入口**（`/api/agent`）把「回答问题」扩展为「完成任务」：
 
 | 目标 | 说明 |
 |---|---|
@@ -90,9 +92,11 @@
 
 ---
 
-## 3. 现状差距
+## 3. 改造前差距（历史）
 
-| 维度 | 现状 | Agent 所需 |
+> 下表描述改造启动前的差距，便于理解设计动机；当前实现已覆盖多数「Agent 所需」列（多智能体 / 长期记忆除外）。
+
+| 维度 | 改造前 | Agent 所需 |
 |---|---|---|
 | 模型交互 | 单次 `chat_completion` / stream | 多轮：模型 ↔ 工具 ↔ 模型 |
 | 知识库 | 请求前一次性 `retrieve` 注入 | 检索工具化，可多轮、可改写 query |
@@ -249,8 +253,8 @@ created → running ⇄ awaiting_approval → running
 | `kb_list` | read | 列出当前用户可用知识库，避免瞎选 id |
 | `datetime` | read | 当前时间、日期差/加减，消除日期心算错误 |
 | `calculator` | read | 安全四则运算，消除数值心算错误 |
-| `web_search`（可选） | external | 优先 Tavily（`TAVILY_API_KEY`）；否则自定义/DuckDuckGo |
-| `http_request`（可选） | external | 仅白名单域名；默认关 |
+| `web_search`（可选） | read | 优先 Tavily（`TAVILY_API_KEY`）；否则自定义/DuckDuckGo；**不走 HITL** |
+| `http_request`（可选） | external | 仅白名单域名；默认关；需 HITL |
 
 二期再考虑：会话内笔记、结构化抽取落库、受控脚本等。
 
@@ -400,26 +404,27 @@ created → running ⇄ awaiting_approval → running
 
 ## 10. 前端影响（摘要）
 
-一期最小改动：
+当前前端（ChatView）已落地：
 
-1. 发送时可选择「智能任务」或默认 `auto`；
-2. Agent 模式下展示：计划时间线 + 工具卡片 + 最终 Markdown；
-3. SSE 按事件类型渲染，而不仅是打字机 delta；
-4. 支持取消按钮；审批弹窗二期再做。
+1. 发送时可选择 `auto` / `agent` / `chat`；
+2. Agent 模式下展示计划 / 步骤 / 工具轨迹 + 最终 Markdown；
+3. SSE 按事件类型渲染（含审批、重试等）；
+4. 支持取消；HITL 审批弹窗（批准 / 拒绝；`edit` API 已有，UI 未接）；
+5. 审计导出 API 已封装，UI 尚未提供下载入口。
 
-简单问答 UX 保持不变。
+简单问答 UX：走 chat 回落路径，仍为流式打字机。
 
 ---
 
 ## 11. 分阶段落地
 
-### M0 — 可演示的最小 Agent（约 1–2 周）
+### M0 — 可演示的最小 Agent ✅
 
 - 任务创建 + 同进程执行 + 事件 SSE
-- 工具：`datetime` + `calculator` + `kb_search`
+- 工具：`datetime` + `calculator` + `kb_search`（及 `kb_list`）
 - 固定/轻量 Planner（模板或一次 LLM 规划）+ tool-calling 循环
 - 预算熔断；最终答案写入 `messages`
-- 简单问题仍走原 `/api/chat/stream`
+- 简单问题仍走原 `/api/chat/stream`（前端先调 `/api/agent/tasks`，chat 模式回落）
 
 **验收**：用户问「结合某知识库说明 X，并计算距 Y 还有几天」——可见检索与计算步骤，答案引用工具结果。
 
@@ -465,30 +470,30 @@ created → running ⇄ awaiting_approval → running
 
 ---
 
-## 14. 待评审决策
+## 14. 已定结论（原「待评审决策」）
 
-请产品/研发确认：
-
-1. **入口形态**：新 `/api/agent` 为主，还是强化现有 `/api/chat` 的 `mode=agent`？
-2. **一期工具范围**：是否包含联网搜索，还是仅站内知识库 + 计算？
-3. **执行部署**：一期同进程线程池是否可接受？（接受则 M0 最快）
-4. **简单问答**：Router 用规则（关键词/长度）还是小模型分类？
-5. **HITL**：是否必须进入 M0，还是放到 M2？
+| # | 议题 | 当前结论 |
+|---|---|---|
+| 1 | 入口形态 | **独立 `/api/agent`**；Chat 保持 `/api/chat`；前端先建任务再按 `mode` 分流 |
+| 2 | 一期工具范围 | 站内：`datetime` / `calculator` / `kb_*`；外部：`web_search`（Tavily 等）、`http_request`（白名单）可选启用 |
+| 3 | 执行部署 | **同进程线程池 Worker**（可水平扩展仍是后续优化项） |
+| 4 | 简单问答 Router | **规则路由**（`kb_ids` / 关键词 / 长度等），非小模型分类 |
+| 5 | HITL 节奏 | **M2 落地**（`HITL_RISKS` + `/approvals`），未塞进 M0 |
 
 ---
 
 ## 15. 附录：与主流方案的对照（简表）
 
-| 主流能力 | 本设计落点 |
-|---|---|
-| ReAct / tool loop | Executor 内核 |
-| Plan-and-Execute | Planner + Replanner 外壳 |
-| Agentic RAG | `kb_search` 工具化 |
-| HITL | `awaiting_approval` + 审批 API |
-| Streaming observability | `agent_events` + SSE |
-| Multi-agent | M3 可选，不阻塞一期 |
-| LangGraph persistence | 一期自建任务表；复杂度上升后再评估引入 |
+| 主流能力 | 本设计落点 | 落地状态 |
+|---|---|---|
+| ReAct / tool loop | Executor 内核 | ✅ |
+| Plan-and-Execute | Planner + Replanner 外壳 | ✅ |
+| Agentic RAG | `kb_search` 工具化 | ✅ |
+| HITL | `awaiting_approval` + 审批 API | ✅ |
+| Streaming observability | `agent_events` + SSE | ✅ |
+| Multi-agent | M3 可选 | ⏳ |
+| LangGraph persistence | 一期自建任务表；复杂度上升后再评估引入 | ⏳ 未引入 |
 
 ---
 
-文档版本：v0.1（独立草案，供评审后进入接口定稿与 M0 开发）。
+文档版本：v0.2（与仓库实现对齐；M0–M2 已落地，M3 为 backlog）。

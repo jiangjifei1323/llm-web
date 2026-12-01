@@ -22,7 +22,17 @@ export interface KBDocument {
   created_at: string
 }
 
-/** 问答请求携带的知识库上限（与后端 ChatRequest.kb_ids 校验一致） */
+/** 文档切块（管理端查看，不含向量） */
+export interface KBChunk {
+  id: number
+  document_id: number
+  kb_id: number
+  position: number
+  content: string
+  char_count: number
+}
+
+/** 与后端 ChatRequest.kb_ids 上限一致（管理端/兼容保留） */
 export const MAX_KB_PER_CHAT = 10
 
 /** 知识库列表，可按名称搜索。 */
@@ -63,6 +73,11 @@ export function deleteKnowledgeBase(id: number): Promise<number> {
 /** 某个知识库的文档列表（含入库状态，供轮询进度）。 */
 export function fetchDocuments(kbId: number): Promise<KBDocument[]> {
   return requestJson<KBDocument[]>(`/api/kb/${kbId}/documents`)
+}
+
+/** 查看文档切块正文。 */
+export function fetchDocumentChunks(kbId: number, docId: number): Promise<KBChunk[]> {
+  return requestJson<KBChunk[]>(`/api/kb/${kbId}/documents/${docId}/chunks`)
 }
 
 /** 上传一份文档：后端立即返回 pending，入库在后台进行。 */

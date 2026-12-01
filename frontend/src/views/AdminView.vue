@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { Setting } from '@element-plus/icons-vue'
 
 import KnowledgeBaseManagement from '@/components/KnowledgeBaseManagement.vue'
 import UserManagement from '@/components/UserManagement.vue'

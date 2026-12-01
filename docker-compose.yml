@@ -4,14 +4,18 @@
 # 前置步骤（只需一次）：
 #   docker network create llmnet
 #   docker network connect llmnet postgres
-# 用法：docker compose up -d --build  然后访问 http://localhost:8080
+# 用法：先准备 backend/.env，再 docker compose up -d --build，访问 http://localhost:8080
 services:
   backend:
     build: ./backend
-    # 其余环境变量（LLM_* / JWT_*）以镜像内 backend/.env 为准（已 COPY 进 /app/.env）；
-    # DATABASE_URL 与此处网络相关，由 compose 覆盖为容器名寻址。
+    # 密钥与 LLM 配置从宿主机 backend/.env 注入进程环境（不打进镜像）
+    env_file:
+      - ./backend/.env
+    # 容器内需用服务名访问 Postgres；覆盖 .env 里指向宿主机的 DATABASE_URL
     environment:
-      DATABASE_URL: postgresql+psycopg://postgres:123456@postgres:5432/llm_db
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-123456}@postgres:5432/llm_db
+      # Docker 前端经 Nginx 同源反代时也可直连 8000；按部署域名补 CORS_ORIGINS
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
     networks:
       - llmnet
     ports:

@@ -30,7 +30,7 @@ AGENT_MAX_TOOL_CALLS = max(1, _int("AGENT_MAX_TOOL_CALLS", 30))
 AGENT_MAX_TOKENS = max(1000, _int("AGENT_MAX_TOKENS", 100_000))
 AGENT_DEADLINE_MINUTES = max(1, _int("AGENT_DEADLINE_MINUTES", 10))
 AGENT_SSE_HEARTBEAT_SECONDS = max(5, _int("AGENT_SSE_HEARTBEAT_SECONDS", 15))
-# 轮询宜偏短，保证 message.delta 流式观感；过低会增加空转开销
+# SSE 空闲最长等待（毫秒）兜底：主路径已用 Condition 唤醒；仅防止通知丢失时过久不查库
 AGENT_EVENT_POLL_MS = max(50, _int("AGENT_EVENT_POLL_MS", 120))
 # 执行中因工具失败触发的重规划次数上限
 AGENT_MAX_REPLANS = max(0, _int("AGENT_MAX_REPLANS", 2))

@@ -41,17 +41,14 @@ export interface AgentEventHandlers {
 export function createAgentTask(body: {
   message: string
   conversation_id?: string | null
-  kb_ids?: number[]
-  mode?: AgentMode
 }): Promise<AgentTaskCreateResult> {
   return requestJson<AgentTaskCreateResult>('/api/agent/tasks', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       message: body.message,
-      mode: body.mode ?? 'auto',
+      mode: 'auto',
       ...(body.conversation_id ? { conversation_id: body.conversation_id } : {}),
-      ...(body.kb_ids?.length ? { kb_ids: body.kb_ids } : {}),
     }),
   })
 }

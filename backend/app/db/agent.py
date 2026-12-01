@@ -217,7 +217,7 @@ def mark_cancelled(task_id: str, error: str | None = None) -> None:
 
 
 def append_event(task_id: str, event_type: str, payload: dict[str, Any] | None = None) -> dict[str, int]:
-    """追加事件，返回 {id, seq}。"""
+    """追加事件，返回 {id, seq}；提交后唤醒进程内 SSE 等待者。"""
     with SessionLocal() as session:
         max_seq = session.scalar(
             select(func.coalesce(func.max(AgentEvent.seq), 0)).where(
@@ -234,7 +234,12 @@ def append_event(task_id: str, event_type: str, payload: dict[str, Any] | None =
         session.add(row)
         session.commit()
         session.refresh(row)
-        return {"id": row.id, "seq": row.seq}
+        result = {"id": row.id, "seq": row.seq}
+    # 提交成功后再 notify，避免等待方查库读到未提交数据
+    from ..task_event_hub import notify_task
+
+    notify_task(task_id)
+    return result
 
 
 def list_events_after(task_id: str, after_id: int = 0, limit: int = 100) -> list[dict[str, Any]]:

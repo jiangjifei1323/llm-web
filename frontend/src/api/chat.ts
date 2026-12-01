@@ -62,8 +62,6 @@ export function deleteConversation(conversationId: string): Promise<string> {
 export interface StreamChatOptions {
   /** 会话 id，用于后端把问答落库并延续上下文；首轮可传 null */
   conversationId?: string | null
-  /** 本轮要检索的知识库 id；为空则完全不走 RAG */
-  kbIds?: number[]
   /** AbortController 的 signal，用于中断请求 */
   signal?: AbortSignal
   onDelta: (delta: string) => void
@@ -82,7 +80,7 @@ export async function streamChat(
   history: ChatMessage[],
   options: StreamChatOptions,
 ): Promise<void> {
-  const { conversationId, kbIds, signal, onDelta, onMeta, onDone } = options
+  const { conversationId, signal, onDelta, onMeta, onDone } = options
   const token = getToken()
   const resp = await fetch('/api/chat/stream', {
     method: 'POST',
@@ -94,7 +92,6 @@ export async function streamChat(
       message,
       history,
       ...(conversationId ? { conversation_id: conversationId } : {}),
-      ...(kbIds && kbIds.length ? { kb_ids: kbIds } : {}),
     }),
     signal,
   })

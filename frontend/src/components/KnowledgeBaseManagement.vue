@@ -6,10 +6,12 @@ import {
   createKnowledgeBase,
   deleteDocument,
   deleteKnowledgeBase,
+  fetchDocumentChunks,
   fetchDocuments,
   fetchKnowledgeBases,
   updateKnowledgeBase,
   uploadDocument,
+  type KBChunk,
   type KBDocument,
   type KnowledgeBase,
 } from '@/api/kb'
@@ -34,6 +36,11 @@ const deletingDocId = ref<number | null>(null)
 const errorMsg = ref('')
 const form = ref<KbForm | null>(null)
 const pendingDelete = ref<KnowledgeBase | null>(null)
+
+const chunkDialogVisible = ref(false)
+const chunkDoc = ref<KBDocument | null>(null)
+const chunks = ref<KBChunk[]>([])
+const loadingChunks = ref(false)
 
 /** 入库中的文档轮询定时器：后端在后台切块向量化，前端刷新状态 */
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -273,6 +280,30 @@ async function removeDoc(doc: KBDocument) {
   }
 }
 
+async function openChunks(doc: KBDocument) {
+  const kbId = activeKbId.value
+  if (kbId === null) return
+  chunkDoc.value = doc
+  chunkDialogVisible.value = true
+  chunks.value = []
+  loadingChunks.value = true
+  errorMsg.value = ''
+  try {
+    chunks.value = await fetchDocumentChunks(kbId, doc.id)
+  } catch (err) {
+    errorMsg.value = `加载分块失败：${errText(err)}`
+    chunkDialogVisible.value = false
+  } finally {
+    loadingChunks.value = false
+  }
+}
+
+function closeChunks() {
+  chunkDialogVisible.value = false
+  chunkDoc.value = null
+  chunks.value = []
+}
+
 onMounted(async () => {
   await loadKbs(false)
   // 默认选中第一个库，省去一次点击
@@ -377,7 +408,18 @@ onBeforeUnmount(stopPolling)
             <template #default="{ row }">{{ formatSize(row.size_bytes) }}</template>
           </el-table-column>
           <el-table-column label="分块" width="70">
-            <template #default="{ row }">{{ row.chunk_count }}</template>
+            <template #default="{ row }">
+              <button
+                v-if="row.chunk_count > 0"
+                type="button"
+                class="chunk-count-btn"
+                title="查看分块内容"
+                @click="openChunks(row)"
+              >
+                {{ row.chunk_count }}
+              </button>
+              <span v-else>0</span>
+            </template>
           </el-table-column>
           <el-table-column label="状态" width="90">
             <template #default="{ row }">
@@ -442,6 +484,29 @@ onBeforeUnmount(stopPolling)
       <template #footer>
         <el-button :disabled="saving" @click="closeForm">取消</el-button>
         <el-button type="primary" :loading="saving" @click="submitForm">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 文档分块查看 -->
+    <el-dialog
+      :model-value="chunkDialogVisible"
+      :title="chunkDoc ? `分块内容 · ${chunkDoc.filename}` : '分块内容'"
+      width="720px"
+      class="chunk-dialog"
+      @close="closeChunks"
+    >
+      <div v-loading="loadingChunks" class="chunk-panel">
+        <p v-if="!loadingChunks && chunks.length === 0" class="chunk-empty">暂无分块</p>
+        <article v-for="chunk in chunks" :key="chunk.id" class="chunk-card">
+          <header class="chunk-head">
+            <span class="chunk-pos">#{{ chunk.position + 1 }}</span>
+            <span class="chunk-meta">{{ chunk.char_count }} 字 · id {{ chunk.id }}</span>
+          </header>
+          <pre class="chunk-body">{{ chunk.content }}</pre>
+        </article>
+      </div>
+      <template #footer>
+        <el-button @click="closeChunks">关闭</el-button>
       </template>
     </el-dialog>
 
@@ -673,6 +738,22 @@ onBeforeUnmount(stopPolling)
   overflow: hidden;
 }
 
+.chunk-count-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #1a7f37;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chunk-count-btn:hover {
+  color: #14662c;
+}
+
 .fail-tip {
   margin: 8px 0 0;
   color: #b26a00;
@@ -692,5 +773,56 @@ onBeforeUnmount(stopPolling)
   font-size: 13px;
   line-height: 1.6;
   word-break: break-all;
+}
+
+.chunk-panel {
+  max-height: 60vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 120px;
+}
+
+.chunk-empty {
+  margin: 40px 0;
+  text-align: center;
+  color: #aaa;
+  font-size: 13px;
+}
+
+.chunk-card {
+  padding: 10px 12px;
+  border: 1px solid #e8e8e8;
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+.chunk-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.chunk-pos {
+  color: #1a7f37;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.chunk-meta {
+  color: #999;
+  font-size: 12px;
+}
+
+.chunk-body {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #333;
+  font-size: 13px;
+  line-height: 1.55;
+  font-family: inherit;
 }
 </style>

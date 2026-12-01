@@ -21,6 +21,7 @@ from ..db import User
 from ..documents import MAX_UPLOAD_BYTES, detect_type, extract_text, split_chunks
 from ..llm import embed_documents
 from ..schemas.kb import (
+    ChunkOut,
     DeletedKnowledgeBase,
     DocumentOut,
     KBCreateRequest,
@@ -165,6 +166,18 @@ def list_documents(
     """知识库的文档列表（含入库状态，供前端轮询进度）。"""
     _require_kb(kb_id, user)
     return [DocumentOut(**item) for item in db.list_kb_documents(kb_id)]
+
+
+@router.get("/{kb_id}/documents/{doc_id}/chunks", response_model=list[ChunkOut])
+def list_document_chunks(
+    kb_id: int, doc_id: int, user: User = Depends(auth.get_current_user)
+) -> list[ChunkOut]:
+    """查看文档切块正文（不含向量），按 position 升序。"""
+    _require_kb(kb_id, user)
+    doc = db.get_document(doc_id)
+    if doc is None or doc["kb_id"] != kb_id:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return [ChunkOut(**item) for item in db.list_document_chunks(doc_id)]
 
 
 @router.delete("/{kb_id}/documents/{doc_id}", response_model=dict)

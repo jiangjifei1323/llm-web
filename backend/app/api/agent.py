@@ -201,7 +201,11 @@ def subscribe_events(
     after: int = Query(0, ge=0, description="仅返回 id 大于该游标的事件"),
     user: User = Depends(auth.get_current_user),
 ) -> StreamingResponse:
-    """SSE：按 agent_events.id 游标推送；支持 Last-Event-ID 重连。"""
+    """SSE：按 agent_events.id 游标推送；支持 Last-Event-ID 重连。
+
+    有新事件时由进程内 Condition 唤醒；空闲时最多等到心跳间隔再查库，
+    不再按固定 120ms sleep 空转轮询。
+    """
     _require_task_access(task_id, user)
 
     last_event_id = after
@@ -215,42 +219,53 @@ def subscribe_events(
     terminal = {"succeeded", "failed", "cancelled"}
 
     def event_gen() -> Iterator[str]:
+        from ..task_event_hub import discard_task, wait_task
+
         nonlocal last_event_id
-        heartbeat_every = config.AGENT_SSE_HEARTBEAT_SECONDS
-        poll = config.AGENT_EVENT_POLL_MS / 1000.0
+        heartbeat_every = float(config.AGENT_SSE_HEARTBEAT_SECONDS)
         last_beat = time.monotonic()
 
-        while True:
-            rows = db.list_events_after(task_id, after_id=last_event_id, limit=100)
-            for row in rows:
-                last_event_id = row["id"]
-                payload = {
-                    "type": row["type"],
-                    "seq": row["seq"],
-                    **(row.get("payload") or {}),
-                }
-                yield (
-                    f"id: {row['id']}\n"
-                    f"event: {row['type']}\n"
-                    f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-                )
-                if row["type"] in ("task.completed", "task.failed", "task.cancelled"):
+        try:
+            while True:
+                rows = db.list_events_after(task_id, after_id=last_event_id, limit=100)
+                for row in rows:
+                    last_event_id = row["id"]
+                    payload = {
+                        "type": row["type"],
+                        "seq": row["seq"],
+                        **(row.get("payload") or {}),
+                    }
+                    yield (
+                        f"id: {row['id']}\n"
+                        f"event: {row['type']}\n"
+                        f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                    )
+                    if row["type"] in ("task.completed", "task.failed", "task.cancelled"):
+                        return
+
+                snap = db.list_task_snapshot(task_id)
+                if snap and snap["status"] in terminal and not rows:
+                    # 终态且无新事件：补一条快照（防止竞态漏事件）
+                    status = snap["status"]
+                    event_name = (
+                        "task.completed" if status == "succeeded" else f"task.{status}"
+                    )
+                    yield (
+                        f"event: {event_name}\n"
+                        f"data: {json.dumps({'status': status, 'error': snap.get('error')}, ensure_ascii=False)}\n\n"
+                    )
                     return
 
-            snap = db.list_task_snapshot(task_id)
-            if snap and snap["status"] in terminal and not rows:
-                # 终态且无新事件：补一条快照（防止竞态漏事件）
-                yield (
-                    f"event: task.{ 'completed' if snap['status']=='succeeded' else snap['status'] }\n"
-                    f"data: {json.dumps({'status': snap['status'], 'error': snap.get('error')}, ensure_ascii=False)}\n\n"
-                )
-                return
+                now = time.monotonic()
+                if now - last_beat >= heartbeat_every:
+                    yield f": heartbeat {int(now)}\n\n"
+                    last_beat = now
 
-            now = time.monotonic()
-            if now - last_beat >= heartbeat_every:
-                yield f": heartbeat {int(now)}\n\n"
-                last_beat = now
-            time.sleep(poll)
+                # 等到下一次心跳到期，或被 append_event → notify 唤醒后再查库
+                timeout = max(0.05, heartbeat_every - (time.monotonic() - last_beat))
+                wait_task(task_id, timeout)
+        finally:
+            discard_task(task_id)
 
     return StreamingResponse(
         event_gen(),

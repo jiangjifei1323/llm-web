@@ -149,6 +149,27 @@ def delete_document(doc_id: int) -> bool:
         return True
 
 
+def list_document_chunks(document_id: int) -> list[dict[str, Any]]:
+    """按 position 升序返回文档分块（不含 embedding）。"""
+    with SessionLocal() as session:
+        rows = session.scalars(
+            select(KBChunk)
+            .where(KBChunk.document_id == document_id)
+            .order_by(KBChunk.position.asc(), KBChunk.id.asc())
+        ).all()
+        return [
+            {
+                "id": row.id,
+                "document_id": row.document_id,
+                "kb_id": row.kb_id,
+                "position": row.position,
+                "content": row.content,
+                "char_count": row.char_count,
+            }
+            for row in rows
+        ]
+
+
 def insert_chunks(
     document_id: int, kb_id: int, chunks: list[str], embeddings: list[list[float]]
 ) -> None:

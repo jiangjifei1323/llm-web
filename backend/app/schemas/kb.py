@@ -48,3 +48,14 @@ class DocumentOut(BaseModel):
     error: str | None
     chunk_count: int
     created_at: datetime
+
+
+class ChunkOut(BaseModel):
+    """文档分块一条记录（不含向量，供管理端查看）。"""
+
+    id: int
+    document_id: int
+    kb_id: int
+    position: int
+    content: str
+    char_count: int

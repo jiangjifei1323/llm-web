@@ -90,13 +90,28 @@ def require_admin(user: db.User = Depends(get_current_user)) -> db.User:
     return user
 
 
-def seed_admin(username: str = "admin", password: str = "admin") -> None:
+def seed_admin(username: str = "admin", password: str | None = None) -> None:
     """启动时确保管理员账户存在（已存在则不覆盖，保留改过的密码）。
 
-    活跃账号已存在直接返回；若同名账号被软删除过则复活它（沿用原密码哈希），
-    否则直接 create 会撞 username 唯一约束导致启动崩溃。
+    密码优先级：显式参数 > 环境变量 ADMIN_PASSWORD > 开发兜底 "admin"。
+    生产环境禁止使用默认口令 "admin"，必须配置 ADMIN_PASSWORD。
     """
     if db.get_user_by_username(username) is not None:
         return
+
+    env_password = os.getenv("ADMIN_PASSWORD", "").strip()
+    resolved = (password if password is not None else env_password) or "admin"
+
+    if resolved == "admin":
+        if APP_ENV in ("production", "prod"):
+            raise RuntimeError(
+                "生产环境禁止使用默认管理员口令，请在环境变量中配置 "
+                "ADMIN_PASSWORD（勿使用 admin）后重新启动"
+            )
+        _logger.warning(
+            "管理员种子使用默认口令 admin/admin，仅适用于本地开发；"
+            "部署前请设置 ADMIN_PASSWORD 并修改口令"
+        )
+
     if db.reactivate_user_by_username(username) is None:
-        db.create_user(username, hash_password(password), is_admin=True)
+        db.create_user(username, hash_password(resolved), is_admin=True)

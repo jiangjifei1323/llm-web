@@ -1,7 +1,7 @@
 """问答接口：非流式与 SSE 流式各一个。
 
 基于 LangChain 调用模型，并把每次调用的输入(messages)、输出与 token 用量落库到 llm_calls。
-请求携带 kb_ids 时先做 RAG 检索，把命中的参考资料注入 system 提示词，并随响应返回 sources。
+知识库由后端按用户意图自动决定：显式传入 kb_ids 时沿用；否则在需要时检索用户可用库。
 """
 
 import json
@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
 from .. import auth, db
+from ..agent.router import auto_kb_ids_for_user
 from ..db import User
 from ..llm import TokenUsage, chat_completion, chat_completion_stream, get_model_name
 from ..rag import retrieve
@@ -30,9 +31,16 @@ def _resolve_conversation_id(req: ChatRequest) -> str:
     return req.conversation_id or db.new_conversation_id()
 
 
+def _resolve_kb_ids(req: ChatRequest, user: User) -> list[int]:
+    """显式 kb_ids 优先；否则按意图自动挑选用户有文档的知识库。"""
+    if req.kb_ids:
+        return check_kb_access(req.kb_ids, user)
+    return auto_kb_ids_for_user(user.id, req.message)
+
+
 def _retrieve_sources(req: ChatRequest, user: User) -> list[dict]:
-    """按请求携带的知识库检索参考资料；未选库时返回空列表。"""
-    kb_ids = check_kb_access(req.kb_ids, user)
+    """按解析后的知识库检索参考资料；无需检索或无库时返回空列表。"""
+    kb_ids = _resolve_kb_ids(req, user)
     return retrieve(req.message, kb_ids)
 
 
