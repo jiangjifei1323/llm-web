@@ -14,10 +14,10 @@ logger = logging.getLogger(__name__)
 
 _DATE_HINT = re.compile(
     r"(今天|明天|后天|星期|周几|日期|相差|几天|倒计时|天后|之前|之后|"
-    r"计算|算出|\d{4}[-/]\d{1,2}[-/]\d{1,2})",
+    r"\d{4}[-/]\d{1,2}[-/]\d{1,2})",
     re.IGNORECASE,
 )
-_MATH_HINT = re.compile(r"(\d+\s*[+\-*/×÷]\s*\d+|计算|算一下)")
+_MATH_HINT = re.compile(r"(\d+\s*[+\-*/×÷]\s*\d+|计算|算出|算一下)")
 
 _PLAN_SYSTEM = """你是任务规划助手。根据用户目标与可用工具，输出一份可执行计划。
 只输出 JSON 数组（不要 Markdown 代码块、不要解释），元素字段：
@@ -30,7 +30,7 @@ _PLAN_SYSTEM = """你是任务规划助手。根据用户目标与可用工具�
 约束：
 1. 最后一步必须 kind=final，且 tools=[]
 2. 步骤数量 2～6
-3. 需要精确日期/数值时加入 datetime_calc；需要知识库时加入 kb_list/kb_search
+3. 需要精确日期时加入 datetime；需要数值运算时加入 calculator；需要知识库时加入 kb_list/kb_search
 4. 不要发明不存在的工具名
 """
 
@@ -70,14 +70,26 @@ def rule_based_plan(message: str, kb_ids: list[int]) -> list[dict]:
             }
         )
 
-    if _DATE_HINT.search(message or "") or _MATH_HINT.search(message or ""):
+    need_date = bool(_DATE_HINT.search(message or ""))
+    need_math = bool(_MATH_HINT.search(message or ""))
+    if need_date:
+        steps.append(
+            {
+                "id": "s_date",
+                "title": "日期时间计算",
+                "kind": "tool",
+                "tools": ["datetime"],
+                "success": "得到精确日期或差值",
+            }
+        )
+    if need_math:
         steps.append(
             {
                 "id": "s_calc",
-                "title": "日期或数值计算",
+                "title": "数值计算",
                 "kind": "tool",
-                "tools": ["datetime_calc"],
-                "success": "得到精确计算结果",
+                "tools": ["calculator"],
+                "success": "得到精确数值结果",
             }
         )
 

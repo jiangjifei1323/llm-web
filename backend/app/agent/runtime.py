@@ -6,12 +6,13 @@ import json
 import logging
 import queue
 import threading
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
 from .. import db
 from ..db.base import _now
-from ..llm import chat_with_tools, get_model_name
+from ..llm import chat_with_tools_stream, get_model_name
 from . import config
 from .planner import build_plan_llm, replan_llm
 from .tools import (
@@ -29,7 +30,8 @@ _SYSTEM = (
     "你是一名乐于助人的任务执行助手，请用简体中文回答。\n"
     "你可以调用工具获取精确信息；需要检索知识库、做日期/数值计算或经批准的联网查询时必须使用工具，不要臆造。\n"
     "请尽量按给定计划推进；若计划某步不可行，可调整工具用法后继续。\n"
-    "完成任务后直接给出最终回答；若引用了知识库资料，请标注来源编号如 [1]。"
+    "完成任务后直接给出最终回答；若引用了知识库或联网搜索资料，请标注来源编号如 [1]，"
+    "编号须与工具结果中的 [n] 一致；联网来源请使用工具给出的真实 URL，禁止编造链接。"
 )
 
 
@@ -369,9 +371,6 @@ class TaskRunner:
             )
             if result.data and isinstance(result.data.get("sources"), list):
                 collected_sources.extend(result.data["sources"])
-            if result.data and isinstance(result.data.get("results"), list):
-                # web_search 结果也可记入观察，无需进 sources
-                pass
             messages.append(
                 {
                     "role": "tool",
@@ -506,6 +505,10 @@ class TaskRunner:
             if not need_replan:
                 break
 
+            # 上一轮若已流式推送过回答，重规划前清空前端内容，避免新旧文本拼接
+            if last_meta.get("answer_streamed"):
+                db.append_event(task_id, "message.reset", {})
+
             replan_round += 1
             snap = db.get_task(task_id)
             db.update_task(
@@ -531,7 +534,13 @@ class TaskRunner:
             state["plan"] = plan
 
         self._complete_task(
-            task_id, task, plan, answer, collected_sources, total_usage
+            task_id,
+            task,
+            plan,
+            answer,
+            collected_sources,
+            total_usage,
+            answer_streamed=bool(last_meta.get("answer_streamed")),
         )
 
     def _complete_task(
@@ -542,10 +551,13 @@ class TaskRunner:
         answer: str,
         collected_sources: list[dict],
         total_usage: dict[str, int],
+        *,
+        answer_streamed: bool = False,
     ) -> None:
         db.set_checkpoint(task_id, None)
         db.set_pending_approval(task_id, None)
-        if answer:
+        # 最终回答已在生成时按增量推送；仅兜底文案在此整段补发
+        if answer and not answer_streamed:
             db.append_event(task_id, "message.delta", {"delta": answer})
         unique_sources = _dedupe_sources(collected_sources)
         message_id = db.save_chat_round_with_id(
@@ -575,6 +587,7 @@ class TaskRunner:
                 "output_tokens": total_usage["output_tokens"],
                 "total_tokens": total_usage["total_tokens"],
                 "replan_count": getattr(snap, "replan_count", 0) if snap else 0,
+                "sources": unique_sources,
             },
         )
         for step in plan:
@@ -933,6 +946,7 @@ class TaskRunner:
         total_in = 0
         total_out = 0
         final_answer = ""
+        answer_streamed = False
         tool_fail_count = int(seed.get("tool_fail_count") or 0)
         tool_call_count = int(seed.get("tool_call_count") or 0)
         seen_signatures: set[str] = set(seed.get("seen_signatures") or [])
@@ -948,7 +962,13 @@ class TaskRunner:
             if self._should_stop(task_id):
                 break
 
-            result = chat_with_tools(messages, tool_schemas)
+            delta_buf = _DeltaCoalescer(task_id)
+            result = chat_with_tools_stream(
+                messages,
+                tool_schemas,
+                on_delta=delta_buf.push,
+                should_stop=lambda: self._should_stop(task_id),
+            )
             total_in += result.usage.input_tokens
             total_out += result.usage.output_tokens
             snap = db.get_task(task_id)
@@ -975,8 +995,21 @@ class TaskRunner:
                 task_id=task_id,
             )
 
-            if not result.tool_calls:
+            if result.tool_calls:
+                # 工具轮不应留下最终回答增量
+                if delta_buf.emitted:
+                    db.append_event(task_id, "message.reset", {})
+                delta_buf.discard()
+            else:
+                delta_buf.flush()
                 final_answer = (result.answer or "").strip()
+                answer_streamed = delta_buf.emitted
+                # 流式中途被取消/中断且尚未推送时，仍保证有一次增量
+                if final_answer and not answer_streamed:
+                    db.append_event(
+                        task_id, "message.delta", {"delta": final_answer}
+                    )
+                    answer_streamed = True
                 break
 
             call_dicts = [
@@ -1130,8 +1163,51 @@ class TaskRunner:
                 "tool_call_count": tool_call_count,
                 "repeated_tool": repeated_tool,
                 "observations": observations,
+                "answer_streamed": answer_streamed,
             },
         )
+
+
+class _DeltaCoalescer:
+    """合并过碎的 token 增量，减少 agent_events 写入次数。"""
+
+    def __init__(
+        self,
+        task_id: str,
+        *,
+        min_chars: int = 24,
+        max_interval_s: float = 0.12,
+    ) -> None:
+        self._task_id = task_id
+        self._min_chars = min_chars
+        self._max_interval_s = max_interval_s
+        self._parts: list[str] = []
+        self._last_flush = time.monotonic()
+        self.emitted = False
+
+    def push(self, delta: str) -> None:
+        if not delta:
+            return
+        self._parts.append(delta)
+        joined_len = sum(len(p) for p in self._parts)
+        now = time.monotonic()
+        if (
+            joined_len >= self._min_chars
+            or now - self._last_flush >= self._max_interval_s
+        ):
+            self.flush()
+
+    def discard(self) -> None:
+        self._parts.clear()
+
+    def flush(self) -> None:
+        if not self._parts:
+            return
+        text = "".join(self._parts)
+        self._parts.clear()
+        self._last_flush = time.monotonic()
+        db.append_event(self._task_id, "message.delta", {"delta": text})
+        self.emitted = True
 
 
 class _PausedForApproval(Exception):
@@ -1159,7 +1235,11 @@ def _dedupe_sources(sources: list[dict]) -> list[dict]:
     unique: list[dict] = []
     seen: set[str] = set()
     for s in sources:
-        key = f"{s.get('document_id')}:{s.get('content', '')[:80]}"
+        url = str(s.get("url") or "").strip()
+        if s.get("type") == "web" or url:
+            key = f"web:{url}" if url else f"web:{s.get('title') or s.get('filename')}:{str(s.get('content') or '')[:80]}"
+        else:
+            key = f"kb:{s.get('document_id')}:{str(s.get('content') or '')[:80]}"
         if key in seen:
             continue
         seen.add(key)

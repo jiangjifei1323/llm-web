@@ -160,11 +160,16 @@ export async function subscribeAgentEvents(
         handlers.onDelta?.(parsed.delta)
       }
       if (type === 'task.completed') {
+        const rawSources = parsed.sources
+        const sources = Array.isArray(rawSources)
+          ? (rawSources as ChatSource[])
+          : undefined
         handlers.onCompleted?.({
           messageId: typeof parsed.message_id === 'number' ? parsed.message_id : undefined,
           inputTokens: typeof parsed.input_tokens === 'number' ? parsed.input_tokens : undefined,
           outputTokens: typeof parsed.output_tokens === 'number' ? parsed.output_tokens : undefined,
           totalTokens: typeof parsed.total_tokens === 'number' ? parsed.total_tokens : undefined,
+          sources,
         })
         return
       }

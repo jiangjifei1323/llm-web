@@ -1,13 +1,17 @@
 import { getToken, handleUnauthorized } from './auth'
 import { requestJson } from './http'
 
-/** 本轮问答命中的参考资料（来自知识库检索） */
+/** 本轮问答命中的参考资料（知识库片段或联网搜索） */
 export interface ChatSource {
   content: string
-  document_id: number
+  document_id?: number
   filename: string
-  kb_id: number
-  score: number
+  kb_id?: number
+  score?: number
+  /** web 来源的真实链接 */
+  url?: string
+  title?: string
+  type?: 'kb' | 'web' | string
 }
 
 export interface ChatMessage {

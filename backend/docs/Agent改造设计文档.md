@@ -247,8 +247,9 @@ created → running ⇄ awaiting_approval → running
 |---|---|---|
 | `kb_search` | read | 封装现有 `rag.retrieve`；支持 query 改写与多库 |
 | `kb_list` | read | 列出当前用户可用知识库，避免瞎选 id |
-| `datetime_calc` | read | 日期差/加减/安全四则运算，消除心算错误 |
-| `web_search`（可选） | external | 若配置搜索 API 再启用；默认关 |
+| `datetime` | read | 当前时间、日期差/加减，消除日期心算错误 |
+| `calculator` | read | 安全四则运算，消除数值心算错误 |
+| `web_search`（可选） | external | 优先 Tavily（`TAVILY_API_KEY`）；否则自定义/DuckDuckGo |
 | `http_request`（可选） | external | 仅白名单域名；默认关 |
 
 二期再考虑：会话内笔记、结构化抽取落库、受控脚本等。
@@ -343,7 +344,8 @@ created → running ⇄ awaiting_approval → running
 | `plan.updated` | 计划生成或修订 |
 | `step.started` / `step.finished` | 步骤边界 |
 | `tool.started` / `tool.finished` | 工具调用与结果摘要 |
-| `message.delta` | 最终（或中间）文本增量 |
+| `message.delta` | 最终（或中间）文本增量（生成过程中多次推送） |
+| `message.reset` | 清空已推送文本（如重规划前） |
 | `approval.required` | 等待人工确认 |
 | `task.completed` | 成功，含 `message_id`、usage |
 | `task.failed` / `task.cancelled` | 终态 |
@@ -414,7 +416,7 @@ created → running ⇄ awaiting_approval → running
 ### M0 — 可演示的最小 Agent（约 1–2 周）
 
 - 任务创建 + 同进程执行 + 事件 SSE
-- 工具：`datetime_calc` + `kb_search`
+- 工具：`datetime` + `calculator` + `kb_search`
 - 固定/轻量 Planner（模板或一次 LLM 规划）+ tool-calling 循环
 - 预算熔断；最终答案写入 `messages`
 - 简单问题仍走原 `/api/chat/stream`

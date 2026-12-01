@@ -432,6 +432,9 @@ async function submit() {
           agentTrace.value.push(
             `审批结果：${String(data.action || '')} → ${String(data.tool || '')}`,
           )
+        } else if (type === 'message.reset') {
+          const reply = messages.value[replyIndex]
+          if (reply) reply.content = ''
         } else if (type === 'step.started') {
           agentTrace.value.push(`开始：${String(data.title || data.step_id || '')}`)
         } else if (type === 'tool.started') {
@@ -455,6 +458,7 @@ async function submit() {
           if (data.inputTokens !== undefined) reply.input_tokens = data.inputTokens
           if (data.outputTokens !== undefined) reply.output_tokens = data.outputTokens
           if (data.totalTokens !== undefined) reply.total_tokens = data.totalTokens
+          if (data.sources?.length) reply.sources = data.sources
         }
       },
       onFailed: (error) => {
@@ -661,20 +665,31 @@ function onKeydown(e: KeyboardEvent) {
               {{ msg.content || (loading && index === messages.length - 1 ? '思考中…' : '') }}
             </template>
 
-            <!-- 知识库命中的参考资料：文件名 + 相关度 + 正文摘要 -->
+            <!-- 参考资料：知识库片段或联网搜索链接 -->
             <details v-if="msg.sources && msg.sources.length" class="sources">
               <summary>
                 <span class="sources-label">参考资料 {{ msg.sources.length }} 条</span>
-                <span class="sources-hint">回答依据的知识库片段</span>
+                <span class="sources-hint">回答依据的知识库 / 网页来源</span>
               </summary>
               <ol class="sources-list">
                 <li v-for="(src, si) in msg.sources" :key="si" class="source-item">
                   <div class="source-head">
                     <span class="source-index">[{{ si + 1 }}]</span>
-                    <span class="source-name" :title="src.filename">{{ src.filename }}</span>
-                    <span class="source-score">相关度 {{ Math.round(src.score * 100) }}%</span>
+                    <a
+                      v-if="src.url"
+                      class="source-name source-link"
+                      :href="src.url"
+                      :title="src.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >{{ src.title || src.filename || src.url }}</a>
+                    <span v-else class="source-name" :title="src.filename">{{ src.filename }}</span>
+                    <span
+                      v-if="typeof src.score === 'number' && !Number.isNaN(src.score)"
+                      class="source-score"
+                    >相关度 {{ Math.round(src.score * 100) }}%</span>
                   </div>
-                  <p class="source-content" :title="src.content">{{ excerpt(src.content) }}</p>
+                  <p v-if="src.content" class="source-content" :title="src.content">{{ excerpt(src.content) }}</p>
                 </li>
               </ol>
             </details>
@@ -1209,6 +1224,15 @@ function onKeydown(e: KeyboardEvent) {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.source-link {
+  color: #1677ff;
+  text-decoration: none;
+}
+
+.source-link:hover {
+  text-decoration: underline;
 }
 
 .source-score {

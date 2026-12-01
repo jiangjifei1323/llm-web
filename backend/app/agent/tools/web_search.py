@@ -1,8 +1,12 @@
-"""可选联网搜索工具（risk=external，默认需 HITL）。"""
+"""可选联网搜索工具（risk=external，默认需 HITL）。
+
+优先 Tavily；其次自定义 WEB_SEARCH_* JSON API；最后回退 DuckDuckGo Instant Answer。
+"""
 
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -43,12 +47,90 @@ def web_search(_ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     max_results = int(args.get("max_results") or 5)
     max_results = max(1, min(max_results, 10))
 
-    # 优先：若配置了专用 Base URL + Key，按简易 JSON API 约定请求
+    if config.TAVILY_API_KEY:
+        return _search_tavily(query, max_results)
+
+    # 兼容：若配置了专用 Base URL + Key，按简易 JSON API 约定请求
     # 约定响应：{"results":[{"title","url","snippet"}, ...]}
     if config.WEB_SEARCH_API_KEY and config.WEB_SEARCH_BASE_URL:
         return _search_custom(query, max_results)
 
     return _search_duckduckgo(query, max_results)
+
+
+def _search_tavily(query: str, max_results: int) -> dict[str, Any]:
+    payload = json.dumps(
+        {
+            "query": query,
+            "max_results": max_results,
+            "include_answer": False,
+            "search_depth": "basic",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.tavily.com/search",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {config.TAVILY_API_KEY}",
+            "User-Agent": "llm-web-agent/0.1",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "ok": False,
+            "observation": f"Tavily 搜索失败（HTTP {exc.code}）：{body or exc.reason}",
+            "error": "runtime",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "observation": f"Tavily 搜索失败：{exc}",
+            "error": "runtime",
+        }
+
+    items = raw.get("results") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return {
+            "ok": False,
+            "observation": "Tavily 返回格式异常",
+            "error": "runtime",
+        }
+    normalized = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        score = it.get("score")
+        try:
+            score_f = float(score) if score is not None else None
+        except (TypeError, ValueError):
+            score_f = None
+        normalized.append(
+            {
+                "title": it.get("title") or "",
+                "url": it.get("url") or "",
+                "snippet": it.get("content") or it.get("snippet") or "",
+                "score": score_f,
+            }
+        )
+    if not normalized:
+        return {
+            "ok": True,
+            "observation": f"未找到与「{query}」相关的公开结果，可换关键词再试。",
+            "data": {"results": [], "sources": [], "query": query, "provider": "tavily"},
+        }
+    out = _format_results(normalized[:max_results], query)
+    out["data"]["provider"] = "tavily"
+    return out
 
 
 def _search_custom(query: str, max_results: int) -> dict[str, Any]:
@@ -141,16 +223,45 @@ def _search_duckduckgo(query: str, max_results: int) -> dict[str, Any]:
 
 
 def _format_results(items: list[dict[str, Any]], query: str) -> dict[str, Any]:
+    """统一输出 observation + sources（供前端参考资料区渲染）。"""
     lines = []
-    normalized = []
+    results = []
+    sources = []
     for i, it in enumerate(items, start=1):
-        title = str(it.get("title") or "")
-        url = str(it.get("url") or "")
-        snippet = str(it.get("snippet") or it.get("body") or "")
-        normalized.append({"title": title, "url": url, "snippet": snippet})
-        lines.append(f"[{i}] {title}\nURL: {url}\n{snippet}")
+        title = str(it.get("title") or "").strip() or f"网页结果 {i}"
+        url = str(it.get("url") or "").strip()
+        snippet = str(it.get("snippet") or it.get("content") or it.get("body") or "")
+        score_raw = it.get("score")
+        try:
+            score = float(score_raw) if score_raw is not None else 0.0
+        except (TypeError, ValueError):
+            score = 0.0
+        # Tavily 等接口偶发给出 >1 的分值，展示前压到 0~1
+        if score > 1.0:
+            score = min(score / 100.0, 1.0)
+        score = max(0.0, min(score, 1.0))
+
+        results.append({"title": title, "url": url, "snippet": snippet, "score": score})
+        sources.append(
+            {
+                "type": "web",
+                "title": title,
+                "filename": title,
+                "url": url,
+                "content": snippet,
+                "score": round(score, 4),
+                "document_id": 0,
+                "kb_id": 0,
+            }
+        )
+        url_line = f"\nURL: {url}" if url else "\nURL: （无有效链接）"
+        lines.append(f"[{i}] {title}{url_line}\n{snippet}")
+
     return {
         "ok": True,
-        "observation": f"搜索「{query}」结果：\n" + "\n\n".join(lines),
-        "data": {"results": normalized, "query": query},
+        "observation": (
+            f"搜索「{query}」结果（引用请使用下列编号，并优先使用给出的真实 URL，禁止编造链接）：\n"
+            + "\n\n".join(lines)
+        ),
+        "data": {"results": results, "sources": sources, "query": query},
     }

@@ -6,7 +6,7 @@
 
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from langchain_core.messages import (
@@ -184,44 +184,12 @@ def _to_lc_messages_with_tools(messages: list[dict]) -> list[BaseMessage]:
     return lc
 
 
-def chat_with_tools(
-    messages: list[dict],
-    tools: list[dict],
-) -> ToolChatResult:
-    """一轮带 tools 的模型调用；返回文本与/或 tool_calls。
-
-    tools 为 OpenAI function 描述列表（type=function）。
-    mock 模式下不发起真实工具调用，直接给占位最终回答。
-    """
-    if not is_configured():
-        answer = _mock_answer(
-            [{"role": m.get("role", "user"), "content": str(m.get("content") or "")} for m in messages]
-        )
-        return ToolChatResult(
-            answer=answer,
-            model="mock",
-            usage=_estimate_usage(
-                [{"role": "user", "content": str(m.get("content") or "")} for m in messages],
-                answer,
-            ),
-            latency_ms=0,
-            tool_calls=[],
-        )
-
-    llm = _build_llm(streaming=False)
-    if tools:
-        llm = llm.bind_tools(tools)
-    start = time.perf_counter()
-    try:
-        resp = llm.invoke(_to_lc_messages_with_tools(messages))
-    except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"调用大模型失败：{exc}") from exc
-    latency_ms = int((time.perf_counter() - start) * 1000)
-
-    model = (resp.response_metadata or {}).get("model_name") or get_model_name()
-    raw_calls = getattr(resp, "tool_calls", None) or []
+def _parse_tool_calls(raw_calls: object) -> list[ToolCallRequest]:
+    """把模型返回的 tool_calls 统一成 ToolCallRequest 列表。"""
     tool_calls: list[ToolCallRequest] = []
-    for c in raw_calls:
+    if not raw_calls:
+        return tool_calls
+    for c in raw_calls:  # type: ignore[attr-defined]
         if isinstance(c, dict):
             tool_calls.append(
                 ToolCallRequest(
@@ -238,11 +206,109 @@ def chat_with_tools(
                     args=dict(getattr(c, "args", None) or {}),
                 )
             )
+    return tool_calls
+
+
+def _chunk_has_tool_fragments(chunk: object) -> bool:
+    """流式 chunk 是否携带 tool_call 片段（用于避免把工具轮内容当最终回答推送）。"""
+    for attr in ("tool_call_chunks", "tool_calls"):
+        val = getattr(chunk, attr, None)
+        if val:
+            return True
+    extra = getattr(chunk, "additional_kwargs", None) or {}
+    if isinstance(extra, dict) and extra.get("tool_calls"):
+        return True
+    return False
+
+
+def chat_with_tools(
+    messages: list[dict],
+    tools: list[dict],
+) -> ToolChatResult:
+    """一轮带 tools 的模型调用；返回文本与/或 tool_calls。
+
+    tools 为 OpenAI function 描述列表（type=function）。
+    mock 模式下不发起真实工具调用，直接给占位最终回答。
+    """
+    return chat_with_tools_stream(messages, tools)
+
+
+def chat_with_tools_stream(
+    messages: list[dict],
+    tools: list[dict],
+    *,
+    on_delta: Callable[[str], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> ToolChatResult:
+    """带 tools 的流式调用。
+
+    - 若本轮最终是纯文本回答（无 tool_calls），通过 on_delta 推送增量；
+    - 若出现 tool_call 片段，则不再调用 on_delta（避免工具轮污染最终回答）。
+    """
+    plain_messages = [
+        {"role": m.get("role", "user"), "content": str(m.get("content") or "")}
+        for m in messages
+    ]
+    if not is_configured():
+        answer = _mock_answer(plain_messages)
+        if on_delta:
+            for char in answer:
+                if should_stop and should_stop():
+                    break
+                on_delta(char)
+                time.sleep(0.02)
+        return ToolChatResult(
+            answer=answer,
+            model="mock",
+            usage=_estimate_usage(plain_messages, answer),
+            latency_ms=0,
+            tool_calls=[],
+        )
+
+    llm = _build_llm(streaming=True)
+    if tools:
+        llm = llm.bind_tools(tools)
+    start = time.perf_counter()
+    parts: list[str] = []
+    usage = TokenUsage()
+    model = get_model_name()
+    saw_tool_fragments = False
+    aggregated = None
+    try:
+        for chunk in llm.stream(_to_lc_messages_with_tools(messages)):
+            if should_stop and should_stop():
+                break
+            if _chunk_has_tool_fragments(chunk):
+                saw_tool_fragments = True
+            text = _content_to_text(chunk.content)
+            if text:
+                parts.append(text)
+                if on_delta and not saw_tool_fragments:
+                    on_delta(text)
+            if getattr(chunk, "usage_metadata", None):
+                usage = _usage_from_metadata(chunk.usage_metadata)
+            meta = getattr(chunk, "response_metadata", None) or {}
+            model = meta.get("model_name") or model
+            aggregated = chunk if aggregated is None else aggregated + chunk
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"调用大模型失败：{exc}") from exc
+
+    latency_ms = int((time.perf_counter() - start) * 1000)
+    raw_calls = getattr(aggregated, "tool_calls", None) if aggregated is not None else None
+    tool_calls = _parse_tool_calls(raw_calls)
+    answer = _content_to_text(getattr(aggregated, "content", None)) if aggregated is not None else "".join(parts)
+    if not answer:
+        answer = "".join(parts)
+    if aggregated is not None and getattr(aggregated, "usage_metadata", None):
+        usage = _usage_from_metadata(aggregated.usage_metadata)
+    if aggregated is not None:
+        meta = getattr(aggregated, "response_metadata", None) or {}
+        model = meta.get("model_name") or model
 
     return ToolChatResult(
-        answer=_content_to_text(resp.content),
+        answer=answer,
         model=model,
-        usage=_usage_from_metadata(getattr(resp, "usage_metadata", None)),
+        usage=usage,
         latency_ms=latency_ms,
         tool_calls=tool_calls,
     )

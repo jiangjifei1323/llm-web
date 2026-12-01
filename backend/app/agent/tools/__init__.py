@@ -1,6 +1,7 @@
 """注册内置工具（导入即副作用注册）。"""
 
-from . import datetime_calc as datetime_calc  # noqa: F401
+from . import calculator as calculator  # noqa: F401
+from . import datetime_tool as datetime_tool  # noqa: F401
 from . import http_request as http_request  # noqa: F401
 from . import kb as kb  # noqa: F401
 from . import web_search as web_search  # noqa: F401

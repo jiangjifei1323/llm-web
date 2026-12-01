@@ -30,7 +30,8 @@ AGENT_MAX_TOOL_CALLS = max(1, _int("AGENT_MAX_TOOL_CALLS", 30))
 AGENT_MAX_TOKENS = max(1000, _int("AGENT_MAX_TOKENS", 100_000))
 AGENT_DEADLINE_MINUTES = max(1, _int("AGENT_DEADLINE_MINUTES", 10))
 AGENT_SSE_HEARTBEAT_SECONDS = max(5, _int("AGENT_SSE_HEARTBEAT_SECONDS", 15))
-AGENT_EVENT_POLL_MS = max(100, _int("AGENT_EVENT_POLL_MS", 400))
+# 轮询宜偏短，保证 message.delta 流式观感；过低会增加空转开销
+AGENT_EVENT_POLL_MS = max(50, _int("AGENT_EVENT_POLL_MS", 120))
 # 执行中因工具失败触发的重规划次数上限
 AGENT_MAX_REPLANS = max(0, _int("AGENT_MAX_REPLANS", 2))
 # 进程重启后对未完成任务的自动重试次数上限
@@ -44,12 +45,15 @@ HITL_RISKS: tuple[str, ...] = tuple(
 HITL_TIMEOUT_MINUTES = max(0, _int("HITL_TIMEOUT_MINUTES", 30))
 
 # 逗号分隔的工具白名单；空则启用全部已注册工具
-_TOOLS_RAW = os.getenv("TOOLS_ENABLED", "datetime_calc,kb_search,kb_list").strip()
+_TOOLS_RAW = os.getenv(
+    "TOOLS_ENABLED", "datetime,calculator,kb_search,kb_list"
+).strip()
 TOOLS_ENABLED: tuple[str, ...] = tuple(
     x.strip() for x in _TOOLS_RAW.split(",") if x.strip()
 )
 
 # 可选外部工具
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
 WEB_SEARCH_API_KEY = os.getenv("WEB_SEARCH_API_KEY", "").strip()
 WEB_SEARCH_BASE_URL = os.getenv(
     "WEB_SEARCH_BASE_URL", "https://api.duckduckgo.com/"
