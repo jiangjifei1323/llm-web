@@ -14,10 +14,41 @@ from .models import Base
 def init_db() -> None:
     """按 models 全量建表，并补齐 create_all 无法声明的索引。"""
     _ensure_vector_extension()  # 必须先于 create_all：kb_chunks 的列类型依赖 vector
+    _drop_incompatible_agent_tables()
     Base.metadata.create_all(engine)
     _ensure_kb_vector_index()
     _ensure_llm_calls_task_id()
     _ensure_agent_task_m1_columns()
+
+
+def _drop_incompatible_agent_tables() -> None:
+    """旧版 agent_tasks 缺 kb_ids_json 等列时整表重建（开发期，任务数据可丢）。"""
+    with engine.begin() as conn:
+        exists = conn.execute(
+            text(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema='public' AND table_name='agent_tasks'"
+            )
+        ).scalar()
+        if not exists:
+            return
+        has_kb = conn.execute(
+            text(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name='agent_tasks' AND column_name='kb_ids_json'"
+            )
+        ).scalar()
+        if has_kb:
+            return
+        for table in (
+            "agent_tool_calls",
+            "agent_events",
+            "agent_steps",
+            "agent_approvals",
+            "agent_tasks",
+        ):
+            conn.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
+
 
 
 def _ensure_llm_calls_task_id() -> None:
