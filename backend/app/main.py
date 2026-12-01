@@ -17,11 +17,11 @@ from .api import (
     admin_router,
     agent_router,
     auth_router,
-    chat_router,
     conversations_router,
     feedback_router,
     health_router,
     kb_router,
+    messages_router,
     statistics_router,
     usage_router,
 )
@@ -72,7 +72,7 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(auth_router)
-app.include_router(chat_router)
+app.include_router(messages_router)
 app.include_router(agent_router)
 app.include_router(conversations_router)
 app.include_router(feedback_router)

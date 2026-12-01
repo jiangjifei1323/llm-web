@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 _DATE_HINT = re.compile(
     r"(今天|明天|后天|星期|周几|日期|相差|几天|倒计时|天后|之前|之后|"
+    r"现在几点|几点了|现在是什么时候|什么时候了|当前时间|当前日期|今天几号|"
     r"\d{4}[-/]\d{1,2}[-/]\d{1,2})",
     re.IGNORECASE,
 )

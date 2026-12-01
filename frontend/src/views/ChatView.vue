@@ -4,20 +4,15 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { clearAuth, fetchMe, getUsername, isAdmin } from '@/api/auth'
-import {
-  cancelAgentTask,
-  createAgentTask,
-  resolveAgentApproval,
-  subscribeAgentEvents,
-} from '@/api/agent'
+import { cancelAgentTask, resolveAgentApproval } from '@/api/agent'
 import {
   fetchConversationMessages,
   fetchConversations,
-  streamChat,
   submitFeedback,
   type ChatMessage,
   type ConversationSummary,
 } from '@/api/chat'
+import { streamMessage } from '@/api/messages'
 import ChatComposer from '@/components/chat/ChatComposer.vue'
 import ChatMessageList from '@/components/chat/ChatMessageList.vue'
 import ConversationSidebar from '@/components/chat/ConversationSidebar.vue'
@@ -199,51 +194,26 @@ async function submit() {
   messages.value.push({ role: 'assistant', content: '' })
 
   try {
-    const created = await createAgentTask({
-      message: question,
-      conversation_id: conversationId.value,
-    })
-
-    conversationId.value = created.conversation_id
-    sessionStorage.setItem(CONVERSATION_KEY, created.conversation_id)
-
-    if (created.mode === 'chat' || !created.task_id) {
-      const history = messages.value.slice(0, -2)
-      await streamChat(question, history, {
-        conversationId: conversationId.value,
-        signal: abortController.value.signal,
-        onMeta: (meta) => {
-          if (meta.conversationId) {
-            conversationId.value = meta.conversationId
-            sessionStorage.setItem(CONVERSATION_KEY, meta.conversationId)
-          }
-          if (meta.sources && meta.sources.length) {
-            const reply = messages.value[replyIndex]
-            if (reply) reply.sources = meta.sources
-          }
-        },
-        onDelta: (delta) => {
-          const reply = messages.value[replyIndex]
-          if (reply) reply.content += delta
-          scrollToBottom()
-        },
-        onDone: (data) => {
-          const reply = messages.value[replyIndex]
-          if (reply) {
-            if (data.messageId) reply.id = data.messageId
-            if (data.inputTokens !== undefined) reply.input_tokens = data.inputTokens
-            if (data.outputTokens !== undefined) reply.output_tokens = data.outputTokens
-            if (data.totalTokens !== undefined) reply.total_tokens = data.totalTokens
-          }
-        },
-      })
-      return
-    }
-
-    activeTaskId.value = created.task_id
-    await subscribeAgentEvents(created.task_id, {
+    const history = messages.value.slice(0, -2)
+    await streamMessage(question, history, conversationId.value, {
       signal: abortController.value.signal,
-      onEvent: (type, data) => {
+      onMeta: (meta) => {
+        if (meta.conversationId) {
+          conversationId.value = meta.conversationId
+          sessionStorage.setItem(CONVERSATION_KEY, meta.conversationId)
+        }
+        if (meta.taskId) activeTaskId.value = meta.taskId
+        if (meta.sources && meta.sources.length) {
+          const reply = messages.value[replyIndex]
+          if (reply) reply.sources = meta.sources
+        }
+      },
+      onDelta: (delta) => {
+        const reply = messages.value[replyIndex]
+        if (reply) reply.content += delta
+        scrollToBottom()
+      },
+      onAgentEvent: (type, data) => {
         if (type === 'plan.updated') {
           const plan = data.plan
           if (Array.isArray(plan)) {
@@ -283,12 +253,7 @@ async function submit() {
         }
         scrollToBottom()
       },
-      onDelta: (delta) => {
-        const reply = messages.value[replyIndex]
-        if (reply) reply.content += delta
-        scrollToBottom()
-      },
-      onCompleted: (data) => {
+      onDone: (data) => {
         const reply = messages.value[replyIndex]
         if (reply) {
           if (data.messageId) reply.id = data.messageId
@@ -298,7 +263,7 @@ async function submit() {
           if (data.sources?.length) reply.sources = data.sources
         }
       },
-      onFailed: (error) => {
+      onError: (error) => {
         errorMsg.value = error
       },
     })

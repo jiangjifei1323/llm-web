@@ -1,27 +1,23 @@
-"""Agent 任务接口：创建、查询、取消、SSE 事件订阅。"""
+"""Agent 任务接口：查询、取消、审批、审计（创建与事件流已并入 /api/messages/stream）。"""
 
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 
 from .. import auth, db
-from ..agent import config, make_deadline, resolve_approval, resolve_mode, submit_task
+from ..agent import config, make_deadline, resolve_approval, submit_task
 from ..agent.tools import enabled_tools, mask_secrets
 from ..db import User
 from ..schemas.agent import (
     AgentApprovalRequest,
     AgentApprovalResponse,
     AgentCancelResponse,
-    AgentTaskCreateRequest,
-    AgentTaskCreateResponse,
     AgentTaskView,
 )
-from .deps import check_conversation_access, check_kb_access
 
 router = APIRouter(prefix="/api/agent", tags=["Agent"])
 
@@ -70,24 +66,14 @@ def list_tools(user: User = Depends(auth.get_current_user)) -> dict:
     }
 
 
-@router.post("/tasks", response_model=AgentTaskCreateResponse)
-def create_task(
-    req: AgentTaskCreateRequest,
-    user: User = Depends(auth.get_current_user),
-) -> AgentTaskCreateResponse:
-    conversation_id = req.conversation_id or db.new_conversation_id()
-    check_conversation_access(conversation_id, user)
-    kb_ids = check_kb_access(req.kb_ids, user)
-    mode = resolve_mode(req.mode, req.message, kb_ids)
-
-    if mode == "chat":
-        return AgentTaskCreateResponse(
-            task_id=None,
-            conversation_id=conversation_id,
-            status=None,
-            mode="chat",
-        )
-
+def spawn_agent_task(
+    *,
+    user: User,
+    message: str,
+    conversation_id: str,
+    kb_ids: list[int],
+) -> str:
+    """创建并提交 Agent 任务，返回 task_id；失败抛 HTTPException。"""
     if not config.AGENT_ENABLED:
         raise HTTPException(status_code=503, detail="Agent 未启用")
 
@@ -98,7 +84,7 @@ def create_task(
         task_id=task_id,
         conversation_id=conversation_id,
         user_id=user.id,
-        input_text=req.message,
+        input_text=message,
         kb_ids=kb_ids,
         mode="agent",
         deadline_at=make_deadline(),
@@ -108,13 +94,82 @@ def create_task(
         db.update_task(task_id, status="failed", error="Agent 执行器未启动")
         db.append_event(task_id, "task.failed", {"error": "Agent 执行器未启动"})
         raise HTTPException(status_code=503, detail="Agent 执行器未启动")
+    return task_id
 
-    return AgentTaskCreateResponse(
-        task_id=task_id,
-        conversation_id=conversation_id,
-        status="created",
-        mode="agent",
-    )
+
+def iter_agent_unified_events(task_id: str, conversation_id: str) -> Iterator[str | dict]:
+    """把任务事件转成统一信封；心跳以原始 SSE 注释字符串产出。"""
+    from ..task_event_hub import discard_task, wait_task
+
+    yield {
+        "type": "meta",
+        "mode": "agent",
+        "conversation_id": conversation_id,
+        "task_id": task_id,
+    }
+
+    last_event_id = 0
+    terminal = {"succeeded", "failed", "cancelled"}
+    heartbeat_every = float(config.AGENT_SSE_HEARTBEAT_SECONDS)
+    last_beat = time.monotonic()
+
+    try:
+        while True:
+            rows = db.list_events_after(task_id, after_id=last_event_id, limit=100)
+            for row in rows:
+                last_event_id = row["id"]
+                payload = dict(row.get("payload") or {})
+                etype = row["type"]
+
+                if etype == "message.delta":
+                    delta = payload.get("delta")
+                    if isinstance(delta, str) and delta:
+                        yield {"type": "delta", "delta": delta}
+                elif etype == "task.completed":
+                    yield {
+                        "type": "done",
+                        "done": True,
+                        "message_id": payload.get("message_id"),
+                        "input_tokens": payload.get("input_tokens"),
+                        "output_tokens": payload.get("output_tokens"),
+                        "total_tokens": payload.get("total_tokens"),
+                        "sources": payload.get("sources") or [],
+                    }
+                    return
+                elif etype in ("task.failed", "task.cancelled"):
+                    err = payload.get("error")
+                    if not isinstance(err, str) or not err:
+                        err = "任务已取消" if etype == "task.cancelled" else "任务失败"
+                    yield {"type": "error", "error": err}
+                    return
+                else:
+                    yield {"type": "agent", "event": etype, **payload}
+
+            snap = db.list_task_snapshot(task_id)
+            if snap and snap["status"] in terminal and not rows:
+                status = snap["status"]
+                if status == "succeeded":
+                    yield {
+                        "type": "done",
+                        "done": True,
+                        "message_id": snap.get("result_message_id"),
+                    }
+                else:
+                    err = snap.get("error") or (
+                        "任务已取消" if status == "cancelled" else "任务失败"
+                    )
+                    yield {"type": "error", "error": err}
+                return
+
+            now = time.monotonic()
+            if now - last_beat >= heartbeat_every:
+                yield f": heartbeat {int(now)}\n\n"
+                last_beat = now
+
+            timeout = max(0.05, heartbeat_every - (time.monotonic() - last_beat))
+            wait_task(task_id, timeout)
+    finally:
+        discard_task(task_id)
 
 
 @router.get("/tasks/{task_id}", response_model=AgentTaskView)
@@ -194,81 +249,3 @@ def export_audit(
     )
 
 
-@router.get("/tasks/{task_id}/events")
-def subscribe_events(
-    task_id: str,
-    request: Request,
-    after: int = Query(0, ge=0, description="仅返回 id 大于该游标的事件"),
-    user: User = Depends(auth.get_current_user),
-) -> StreamingResponse:
-    """SSE：按 agent_events.id 游标推送；支持 Last-Event-ID 重连。
-
-    有新事件时由进程内 Condition 唤醒；空闲时最多等到心跳间隔再查库，
-    不再按固定 120ms sleep 空转轮询。
-    """
-    _require_task_access(task_id, user)
-
-    last_event_id = after
-    header_id = request.headers.get("last-event-id") or request.headers.get("Last-Event-ID")
-    if header_id:
-        try:
-            last_event_id = max(last_event_id, int(header_id))
-        except ValueError:
-            pass
-
-    terminal = {"succeeded", "failed", "cancelled"}
-
-    def event_gen() -> Iterator[str]:
-        from ..task_event_hub import discard_task, wait_task
-
-        nonlocal last_event_id
-        heartbeat_every = float(config.AGENT_SSE_HEARTBEAT_SECONDS)
-        last_beat = time.monotonic()
-
-        try:
-            while True:
-                rows = db.list_events_after(task_id, after_id=last_event_id, limit=100)
-                for row in rows:
-                    last_event_id = row["id"]
-                    payload = {
-                        "type": row["type"],
-                        "seq": row["seq"],
-                        **(row.get("payload") or {}),
-                    }
-                    yield (
-                        f"id: {row['id']}\n"
-                        f"event: {row['type']}\n"
-                        f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-                    )
-                    if row["type"] in ("task.completed", "task.failed", "task.cancelled"):
-                        return
-
-                snap = db.list_task_snapshot(task_id)
-                if snap and snap["status"] in terminal and not rows:
-                    # 终态且无新事件：补一条快照（防止竞态漏事件）
-                    status = snap["status"]
-                    event_name = (
-                        "task.completed" if status == "succeeded" else f"task.{status}"
-                    )
-                    yield (
-                        f"event: {event_name}\n"
-                        f"data: {json.dumps({'status': status, 'error': snap.get('error')}, ensure_ascii=False)}\n\n"
-                    )
-                    return
-
-                now = time.monotonic()
-                if now - last_beat >= heartbeat_every:
-                    yield f": heartbeat {int(now)}\n\n"
-                    last_beat = now
-
-                # 等到下一次心跳到期，或被 append_event → notify 唤醒后再查库
-                timeout = max(0.05, heartbeat_every - (time.monotonic() - last_beat))
-                wait_task(task_id, timeout)
-        finally:
-            discard_task(task_id)
-
-    return StreamingResponse(
-        event_gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )

@@ -6,20 +6,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
-class AgentTaskCreateRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=8000)
-    conversation_id: str | None = None
-    kb_ids: list[int] = Field(default_factory=list, max_length=10)
-    mode: Literal["auto", "agent", "chat"] = "auto"
-
-
-class AgentTaskCreateResponse(BaseModel):
-    task_id: str | None = None
-    conversation_id: str
-    status: str | None = None
-    mode: Literal["chat", "agent"]
-
-
 class AgentTaskView(BaseModel):
     id: str
     conversation_id: str

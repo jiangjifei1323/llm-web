@@ -1,7 +1,7 @@
 """接口层请求/响应模型，按功能模块拆分后统一从这里导出。"""
 
 from .auth import LoginRequest, RegisterRequest, TokenResponse, UserInfo
-from .chat import ChatMessage, ChatRequest, ChatResponse
+from .chat import ChatMessage, ChatRequest
 from .conversation import (
     ConversationSummary,
     DeletedConversation,
@@ -17,7 +17,6 @@ __all__ = [
     "UserInfo",
     "ChatMessage",
     "ChatRequest",
-    "ChatResponse",
     "ConversationSummary",
     "RenameRequest",
     "RenamedConversation",

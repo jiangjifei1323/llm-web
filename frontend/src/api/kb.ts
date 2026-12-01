@@ -32,9 +32,6 @@ export interface KBChunk {
   char_count: number
 }
 
-/** 与后端 ChatRequest.kb_ids 上限一致（管理端/兼容保留） */
-export const MAX_KB_PER_CHAT = 10
-
 /** 知识库列表，可按名称搜索。 */
 export function fetchKnowledgeBases(keyword?: string): Promise<KnowledgeBase[]> {
   const params = keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''
