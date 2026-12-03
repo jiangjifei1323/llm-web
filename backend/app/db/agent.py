@@ -357,10 +357,15 @@ def list_created_or_running_tasks(limit: int = 50) -> list[dict[str, Any]]:
 
 
 def list_awaiting_approval_tasks(limit: int = 100) -> list[dict[str, Any]]:
+    """含工具审批与用户追问等待（统一做超时扫描）。"""
     with SessionLocal() as session:
         rows = session.scalars(
             select(AgentTask)
-            .where(AgentTask.status == "awaiting_approval")
+            .where(
+                AgentTask.status.in_(
+                    ("awaiting_approval", "awaiting_clarification")
+                )
+            )
             .order_by(AgentTask.updated_at.asc())
             .limit(limit)
         ).all()

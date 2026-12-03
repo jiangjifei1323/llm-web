@@ -283,6 +283,7 @@ def persist_pause(
     interrupt_value: dict[str, Any],
 ) -> None:
     """将 LangGraph interrupt 载荷同步到现有 DB/SSE 契约。"""
+    kind = str(interrupt_value.get("kind") or "approval")
     current_call = {
         "id": interrupt_value.get("tool_call_id") or interrupt_value.get("id"),
         "name": interrupt_value.get("tool") or interrupt_value.get("name"),
@@ -291,20 +292,122 @@ def persist_pause(
     remaining = list(interrupt_value.get("remaining_calls") or [])
     tool = get_tool(str(current_call.get("name") or ""))
     risk = interrupt_value.get("risk") or (tool.risk if tool else "external")
-    pending = {
-        "tool": current_call.get("name"),
-        "args": current_call.get("args") or {},
-        "tool_call_id": current_call.get("id"),
-        "risk": risk,
-        "requested_at": _now().strftime("%Y-%m-%d %H:%M:%S"),
-    }
+    requested_at = _now().strftime("%Y-%m-%d %H:%M:%S")
+    if kind == "clarification":
+        question = str(
+            interrupt_value.get("question")
+            or (current_call.get("args") or {}).get("question")
+            or "请补充完成任务所需的信息"
+        )
+        options = interrupt_value.get("options")
+        if not isinstance(options, list):
+            options = (current_call.get("args") or {}).get("options") or []
+        pending = {
+            "kind": "clarification",
+            "tool": current_call.get("name") or "ask_user",
+            "question": question,
+            "options": options,
+            "context": interrupt_value.get("context")
+            or (current_call.get("args") or {}).get("context"),
+            "args": current_call.get("args") or {},
+            "tool_call_id": current_call.get("id"),
+            "requested_at": requested_at,
+        }
+        status = "awaiting_clarification"
+        event = "clarification.required"
+    else:
+        pending = {
+            "kind": "approval",
+            "tool": current_call.get("name"),
+            "args": current_call.get("args") or {},
+            "tool_call_id": current_call.get("id"),
+            "risk": risk,
+            "requested_at": requested_at,
+        }
+        status = "awaiting_approval"
+        event = "approval.required"
     checkpoint = build_checkpoint_from_state(
         state, current_call=current_call, remaining_calls=remaining
     )
+    checkpoint["pause_kind"] = kind
     db.set_checkpoint(task_id, checkpoint)
     db.set_pending_approval(task_id, pending)
-    db.update_task(task_id, status="awaiting_approval")
-    db.append_event(task_id, "approval.required", pending)
+    db.update_task(task_id, status=status)
+    db.append_event(task_id, event, pending)
+
+
+def apply_ask_user_reply(
+    *,
+    task_id: str,
+    plan: list[dict],
+    call: dict[str, Any],
+    question: str,
+    answer: str,
+) -> dict[str, Any]:
+    """把用户补充写入工具观察，供模型继续推理。"""
+    name = str(call.get("name") or "ask_user")
+    call_id = str(call.get("id") or "call_0")
+    step_key = match_step_key(plan, name)
+    obs = json.dumps(
+        {
+            "question": question,
+            "user_answer": answer,
+            "message": "用户已补充信息，请据此继续完成任务",
+        },
+        ensure_ascii=False,
+    )
+    db.log_tool_call(
+        task_id=task_id,
+        tool_name=name,
+        args={"question": question},
+        observation=obs,
+        ok=True,
+        risk="read",
+        latency_ms=0,
+        step_key=step_key,
+    )
+    snap = db.get_task(task_id)
+    db.update_task(
+        task_id,
+        used_tool_calls=(snap.used_tool_calls if snap else 0) + 1,
+    )
+    summary = digest(f"用户答复：{answer}")
+    db.append_event(
+        task_id,
+        "tool.started",
+        {
+            "tool": name,
+            "args": {"question": question},
+            "tool_call_id": call_id,
+            "step_id": step_key,
+            "clarification": True,
+        },
+    )
+    db.append_event(
+        task_id,
+        "tool.finished",
+        {
+            "tool": name,
+            "ok": True,
+            "summary": summary,
+            "tool_call_id": call_id,
+            "step_id": step_key,
+            "clarification": True,
+        },
+    )
+    return {
+        "ok": True,
+        "observation": obs,
+        "summary": f"{name}: {summary}",
+        "sources": [],
+        "message": {
+            "role": "tool",
+            "tool_call_id": call_id,
+            "name": name,
+            "content": obs,
+        },
+        "latency_ms": 0,
+    }
 
 
 def apply_single_tool(

@@ -259,6 +259,8 @@ created → running ⇄ awaiting_approval → running
 | `datetime` | read | 当前时间、日期差/加减，消除日期心算错误 |
 | `calculator` | read | 安全四则运算，消除数值心算错误 |
 | `web_search`（可选） | read | 优先 Tavily（`TAVILY_API_KEY`）；否则自定义/DuckDuckGo；**不走 HITL** |
+| `file_read`（可选） | read | 沙箱 `FILE_WORKSPACE` 内读文本；**不走 HITL** |
+| `file_write`（可选） | write | 沙箱内写/追加文本；**需 HITL** |
 | `http_request`（可选） | external | 仅白名单域名；默认关；需 HITL |
 
 二期再考虑：会话内笔记、结构化抽取落库、受控脚本等。

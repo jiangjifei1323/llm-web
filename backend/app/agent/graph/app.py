@@ -106,10 +106,16 @@ def _handle_result(task_id: str, result: dict[str, Any]) -> str:
         return "finished"
     # 正常跑完 finalize 后 finished=True；若无则也清理
     task = db.get_task(task_id)
-    if task and task.status in ("succeeded", "failed", "cancelled", "awaiting_approval"):
-        if task.status != "awaiting_approval":
+    paused_statuses = ("awaiting_approval", "awaiting_clarification")
+    if task and task.status in (
+        "succeeded",
+        "failed",
+        "cancelled",
+        *paused_statuses,
+    ):
+        if task.status not in paused_statuses:
             _cleanup_thread(task_id)
-        return "finished" if task.status != "awaiting_approval" else "paused"
+        return "paused" if task.status in paused_statuses else "finished"
     _cleanup_thread(task_id)
     return "finished"
 
@@ -215,7 +221,37 @@ def _cold_resume_from_db(
         is_admin=bool(user.is_admin) if user else False,
     )
 
-    if action == "reject":
+    if action in ("clarify", "reply"):
+        question = str(
+            args.get("question")
+            or resolution.get("question")
+            or "请补充完成任务所需的信息"
+        )
+        answer = str(resolution.get("answer") or "").strip()
+        if not answer:
+            applied = ops.apply_single_tool(
+                task_id=task_id,
+                task=task,
+                plan=plan,
+                call={"id": call_id, "name": name, "args": args},
+                args=args,
+                approved=False,
+                rejected=True,
+                reject_reason=resolution.get("reason") or "用户未提供补充信息",
+                ctx=ctx,
+            )
+            tool_fail_count += 1
+        else:
+            applied = ops.apply_ask_user_reply(
+                task_id=task_id,
+                plan=plan,
+                call={"id": call_id, "name": name, "args": args},
+                question=question,
+                answer=answer,
+            )
+            if name not in tools_used:
+                tools_used.append(name)
+    elif action == "reject":
         applied = ops.apply_single_tool(
             task_id=task_id,
             task=task,

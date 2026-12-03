@@ -46,7 +46,7 @@ HITL_TIMEOUT_MINUTES = max(0, _int("HITL_TIMEOUT_MINUTES", 30))
 
 # 逗号分隔的工具白名单；空则启用全部已注册工具
 _TOOLS_RAW = os.getenv(
-    "TOOLS_ENABLED", "datetime,calculator,kb_search,kb_list"
+    "TOOLS_ENABLED", "datetime,calculator,kb_search,kb_list,ask_user"
 ).strip()
 TOOLS_ENABLED: tuple[str, ...] = tuple(
     x.strip() for x in _TOOLS_RAW.split(",") if x.strip()
@@ -63,6 +63,12 @@ _HTTP_ALLOW = os.getenv("HTTP_ALLOWLIST", "").strip()
 HTTP_ALLOWLIST: tuple[str, ...] = tuple(
     x.strip().lower() for x in _HTTP_ALLOW.split(",") if x.strip()
 )
+
+# 文件工具沙箱根目录（相对路径相对 backend 工作目录解析）
+_FILE_WS = os.getenv("FILE_WORKSPACE", "data/agent_files").strip()
+FILE_WORKSPACE = _FILE_WS or "data/agent_files"
+FILE_MAX_BYTES = max(1024, _int("FILE_MAX_BYTES", 256_000))
+FILE_MAX_CHARS = max(500, _int("FILE_MAX_CHARS", 40_000))
 
 
 def deadline_seconds() -> int:

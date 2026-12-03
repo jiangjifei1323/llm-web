@@ -107,7 +107,8 @@ class AgentTask(Base):
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     input: Mapped[str] = mapped_column(Text)
-    # created / running / awaiting_approval / succeeded / failed / cancelled
+    # created / running / awaiting_approval / awaiting_clarification /
+    # succeeded / failed / cancelled
     status: Mapped[str] = mapped_column(String(32), default="created", index=True)
     # auto 路由后的实际模式：agent（chat 模式不建任务）
     mode: Mapped[str] = mapped_column(String(16), default="agent")

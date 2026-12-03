@@ -202,6 +202,11 @@ def needs_approval(name: str) -> bool:
     return config.risk_needs_approval(tool.risk)
 
 
+def needs_user_input(name: str) -> bool:
+    """是否需用户补充信息（ask_user 等澄清类工具）。"""
+    return name == "ask_user"
+
+
 def execute(
     name: str,
     ctx: ToolContext,

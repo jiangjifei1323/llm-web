@@ -4,7 +4,11 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { clearAuth, fetchMe, getUsername, isAdmin } from '@/api/auth'
-import { cancelAgentTask, resolveAgentApproval } from '@/api/agent'
+import {
+  cancelAgentTask,
+  resolveAgentApproval,
+  resolveAgentClarification,
+} from '@/api/agent'
 import {
   fetchConversationMessages,
   fetchConversations,
@@ -83,6 +87,42 @@ async function promptApproval(taskId: string, data: Record<string, unknown>) {
       } catch (err) {
         errorMsg.value = errText(err)
       }
+    }
+  }
+}
+
+async function promptClarification(taskId: string, data: Record<string, unknown>) {
+  if (!taskId) return
+  const question = String(data.question || '请补充完成任务所需的信息')
+  const context = typeof data.context === 'string' && data.context ? `\n（${data.context}）` : ''
+  const options = Array.isArray(data.options)
+    ? data.options.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : []
+  const hint = options.length ? `\n可选参考：${options.join(' / ')}` : ''
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `${question}${context}${hint}`,
+      '需要补充信息',
+      {
+        confirmButtonText: '提交并继续',
+        cancelButtonText: '取消',
+        inputPlaceholder: '请输入补充说明',
+        inputType: 'textarea',
+        inputValidator: (v) => {
+          if (!v || !String(v).trim()) return '请填写补充内容'
+          if (String(v).trim().length > 4000) return '内容过长（最多 4000 字）'
+          return true
+        },
+        customClass: 'agent-clarify-box',
+      },
+    )
+    await resolveAgentClarification(taskId, { answer: String(value).trim() })
+    ElMessage.success('已提交补充，任务继续执行')
+  } catch (action) {
+    if (action === 'cancel') {
+      ElMessage.info('已取消补充；可稍后在轨迹中继续或停止任务')
+    } else if (action instanceof Error) {
+      errorMsg.value = action.message
     }
   }
 }
@@ -225,7 +265,9 @@ async function submit() {
           agentTrace.value.push(
             data.reason === 'approval_resolved'
               ? '审批已处理，继续执行'
-              : `任务恢复重试（第 ${String(data.retry_count || '')} 次）`,
+              : data.reason === 'clarification_resolved'
+                ? '已收到补充信息，继续执行'
+                : `任务恢复重试（第 ${String(data.retry_count || '')} 次）`,
           )
         } else if (type === 'approval.required') {
           agentTrace.value.push(
@@ -235,6 +277,13 @@ async function submit() {
         } else if (type === 'approval.resolved') {
           agentTrace.value.push(
             `审批结果：${String(data.action || '')} → ${String(data.tool || '')}`,
+          )
+        } else if (type === 'clarification.required') {
+          agentTrace.value.push(`等待补充：${String(data.question || '')}`)
+          void promptClarification(String(activeTaskId.value || ''), data)
+        } else if (type === 'clarification.resolved') {
+          agentTrace.value.push(
+            `已补充：${String(data.answer || '').slice(0, 80)}`,
           )
         } else if (type === 'message.reset') {
           const reply = messages.value[replyIndex]

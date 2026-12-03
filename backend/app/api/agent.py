@@ -9,13 +9,21 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from .. import auth, db
-from ..agent import config, make_deadline, resolve_approval, submit_task
+from ..agent import (
+    config,
+    make_deadline,
+    resolve_approval,
+    resolve_clarification,
+    submit_task,
+)
 from ..agent.tools import enabled_tools, mask_secrets
 from ..db import User
 from ..schemas.agent import (
     AgentApprovalRequest,
     AgentApprovalResponse,
     AgentCancelResponse,
+    AgentClarificationRequest,
+    AgentClarificationResponse,
     AgentTaskView,
 )
 
@@ -192,8 +200,8 @@ def cancel_task(
     task = db.request_cancel(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
-    # created / awaiting_approval：可立即终态取消
-    if task.status in ("created", "awaiting_approval"):
+    # created / awaiting_*：可立即终态取消
+    if task.status in ("created", "awaiting_approval", "awaiting_clarification"):
         db.mark_cancelled(task_id)
         db.set_pending_approval(task_id, None)
         db.append_event(task_id, "task.cancelled", {"reason": "user_cancel"})
@@ -226,6 +234,29 @@ def approve_task(
         id=task_id,
         status=str(snap.get("status") or "running"),
         action=req.action,
+    )
+
+
+@router.post(
+    "/tasks/{task_id}/clarifications",
+    response_model=AgentClarificationResponse,
+)
+def clarify_task(
+    task_id: str,
+    req: AgentClarificationRequest,
+    user: User = Depends(auth.get_current_user),
+) -> AgentClarificationResponse:
+    """用户补充信息后继续任务。"""
+    _require_task_access(task_id, user)
+    try:
+        snap = resolve_clarification(task_id, answer=req.answer)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return AgentClarificationResponse(
+        id=task_id,
+        status=str(snap.get("status") or "running"),
     )
 
 

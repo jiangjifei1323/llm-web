@@ -48,3 +48,12 @@ class AgentApprovalResponse(BaseModel):
     id: str
     status: str
     action: str
+
+
+class AgentClarificationRequest(BaseModel):
+    answer: str = Field(..., min_length=1, max_length=4000)
+
+
+class AgentClarificationResponse(BaseModel):
+    id: str
+    status: str

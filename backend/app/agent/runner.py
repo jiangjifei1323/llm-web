@@ -122,16 +122,22 @@ class TaskRunner(AgentExecutor):
             except ValueError:
                 continue
             if _now() - ts >= timedelta(minutes=config.HITL_TIMEOUT_MINUTES):
+                kind = str(pending.get("kind") or "approval")
+                err = (
+                    "用户补充超时"
+                    if kind == "clarification"
+                    else "人工审批超时"
+                )
                 db.update_task(
                     snap["id"],
                     status="failed",
-                    error="人工审批超时",
+                    error=err,
                     pending_approval_json=None,
                 )
                 db.append_event(
                     snap["id"],
                     "task.failed",
-                    {"error": "人工审批超时"},
+                    {"error": err},
                 )
                 n += 1
         return n
@@ -171,11 +177,18 @@ class TaskRunner(AgentExecutor):
         checkpoint = db.get_checkpoint(task_id)
         if checkpoint and checkpoint.get("approval_resolution"):
             db.update_task(task_id, status="running")
+            reason = "clarification_resolved" if (
+                (checkpoint.get("pause_kind") == "clarification")
+                or (
+                    (checkpoint.get("approval_resolution") or {}).get("action")
+                    in ("clarify", "reply")
+                )
+            ) else "approval_resolved"
             db.append_event(
                 task_id,
                 "task.resumed",
                 {
-                    "reason": "approval_resolved",
+                    "reason": reason,
                     "model": get_model_name(),
                     "engine": "langgraph",
                 },
@@ -222,6 +235,29 @@ def make_deadline():
     return _now() + timedelta(minutes=config.AGENT_DEADLINE_MINUTES)
 
 
+def _check_hitl_timeout(pending: dict[str, Any], task_id: str, label: str) -> None:
+    if config.HITL_TIMEOUT_MINUTES <= 0:
+        return
+    requested_at = pending.get("requested_at")
+    if not requested_at:
+        return
+    try:
+        ts = datetime.strptime(str(requested_at), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return
+    if _now() - ts < timedelta(minutes=config.HITL_TIMEOUT_MINUTES):
+        return
+    err = f"{label}超时"
+    db.update_task(
+        task_id,
+        status="failed",
+        error=err,
+        pending_approval_json=None,
+    )
+    db.append_event(task_id, "task.failed", {"error": err})
+    raise ValueError(f"{label}已超时")
+
+
 def resolve_approval(
     task_id: str,
     *,
@@ -240,24 +276,7 @@ def resolve_approval(
     if not pending or not checkpoint:
         raise ValueError("缺少审批上下文")
 
-    if config.HITL_TIMEOUT_MINUTES > 0:
-        requested_at = pending.get("requested_at")
-        if requested_at:
-            try:
-                ts = datetime.strptime(str(requested_at), "%Y-%m-%d %H:%M:%S")
-            except ValueError:
-                ts = None
-            if ts is not None and _now() - ts >= timedelta(
-                minutes=config.HITL_TIMEOUT_MINUTES
-            ):
-                db.update_task(
-                    task_id,
-                    status="failed",
-                    error="人工审批超时",
-                    pending_approval_json=None,
-                )
-                db.append_event(task_id, "task.failed", {"error": "人工审批超时"})
-                raise ValueError("人工审批已超时")
+    _check_hitl_timeout(pending, task_id, "人工审批")
 
     action = action.strip().lower()
     if action not in ("approve", "reject", "edit"):
@@ -272,6 +291,7 @@ def resolve_approval(
         "resolved_at": _now().strftime("%Y-%m-%d %H:%M:%S"),
     }
     checkpoint["approval_resolution"] = resolution
+    checkpoint["pause_kind"] = "approval"
     db.set_checkpoint(task_id, checkpoint)
     db.set_pending_approval(task_id, None)
     db.update_task(task_id, status="running")
@@ -283,6 +303,62 @@ def resolve_approval(
             "tool": pending.get("tool"),
             "args": resolution.get("args"),
             "reason": reason,
+        },
+    )
+    if not submit_task(task_id):
+        db.update_task(task_id, status="failed", error="Agent 执行器未启动")
+        raise RuntimeError("Agent 执行器未启动")
+    snap = db.list_task_snapshot(task_id)
+    return snap or {"id": task_id, "status": "running"}
+
+
+def resolve_clarification(
+    task_id: str,
+    *,
+    answer: str,
+) -> dict[str, Any]:
+    """用户补充信息后重新入队。"""
+    task = db.get_task(task_id)
+    if task is None:
+        raise ValueError("任务不存在")
+    if task.status != "awaiting_clarification":
+        raise ValueError("任务当前不在等待用户补充状态")
+    pending = db.get_pending_approval(task_id)
+    checkpoint = db.get_checkpoint(task_id)
+    if not pending or not checkpoint:
+        raise ValueError("缺少追问上下文")
+    if str(pending.get("kind") or "") not in ("clarification", ""):
+        # 兼容：只要状态正确且工具是 ask_user 也接受
+        if pending.get("tool") != "ask_user":
+            raise ValueError("当前挂起不是用户追问")
+
+    _check_hitl_timeout(pending, task_id, "用户补充")
+
+    text = (answer or "").strip()
+    if not text:
+        raise ValueError("补充内容不能为空")
+    if len(text) > 4000:
+        raise ValueError("补充内容过长（最多 4000 字）")
+
+    resolution = {
+        "action": "clarify",
+        "answer": text,
+        "question": pending.get("question"),
+        "args": pending.get("args"),
+        "resolved_at": _now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    checkpoint["approval_resolution"] = resolution
+    checkpoint["pause_kind"] = "clarification"
+    db.set_checkpoint(task_id, checkpoint)
+    db.set_pending_approval(task_id, None)
+    db.update_task(task_id, status="running")
+    db.append_event(
+        task_id,
+        "clarification.resolved",
+        {
+            "tool": pending.get("tool") or "ask_user",
+            "question": pending.get("question"),
+            "answer": text,
         },
     )
     if not submit_task(task_id):

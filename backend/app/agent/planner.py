@@ -19,6 +19,17 @@ _DATE_HINT = re.compile(
     re.IGNORECASE,
 )
 _MATH_HINT = re.compile(r"(\d+\s*[+\-*/×÷]\s*\d+|计算|算出|算一下)")
+_FILE_WRITE_HINT = re.compile(
+    r"(写(入|到)?文件|保存(到|为)?文件|创建文件|file[_ ]?write|"
+    r"写(入|到).{0,40}\.(txt|md|json|csv|log)|"
+    r"保存.{0,40}\.(txt|md|json|csv|log))",
+    re.IGNORECASE,
+)
+_FILE_READ_HINT = re.compile(
+    r"(读取文件|读(一下)?文件|打开文件|file[_ ]?read|"
+    r"读(取)?.{0,40}\.(txt|md|json|csv|log))",
+    re.IGNORECASE,
+)
 
 _PLAN_SYSTEM = """你是任务规划助手。根据用户目标与可用工具，输出一份可执行计划。
 只输出 JSON 数组（不要 Markdown 代码块、不要解释），元素字段：
@@ -32,7 +43,9 @@ _PLAN_SYSTEM = """你是任务规划助手。根据用户目标与可用工具�
 1. 最后一步必须 kind=final，且 tools=[]
 2. 步骤数量 2～6
 3. 需要精确日期时加入 datetime；需要数值运算时加入 calculator；需要知识库时加入 kb_list/kb_search
-4. 不要发明不存在的工具名
+4. 需要读工作区文件用 file_read；写/保存文件用 file_write（写入前可能需人工审批）
+5. 用户目标含糊或缺少关键约束时，可加入 ask_user 向用户追问
+6. 不要发明不存在的工具名
 """
 
 
@@ -73,6 +86,8 @@ def rule_based_plan(message: str, kb_ids: list[int]) -> list[dict]:
 
     need_date = bool(_DATE_HINT.search(message or ""))
     need_math = bool(_MATH_HINT.search(message or ""))
+    need_file_write = bool(_FILE_WRITE_HINT.search(message or ""))
+    need_file_read = bool(_FILE_READ_HINT.search(message or ""))
     if need_date:
         steps.append(
             {
@@ -91,6 +106,26 @@ def rule_based_plan(message: str, kb_ids: list[int]) -> list[dict]:
                 "kind": "tool",
                 "tools": ["calculator"],
                 "success": "得到精确数值结果",
+            }
+        )
+    if need_file_read and "file_read" in _available_tool_names():
+        steps.append(
+            {
+                "id": "s_fread",
+                "title": "读取工作区文件",
+                "kind": "tool",
+                "tools": ["file_read"],
+                "success": "读到所需文件内容",
+            }
+        )
+    if need_file_write and "file_write" in _available_tool_names():
+        steps.append(
+            {
+                "id": "s_fwrite",
+                "title": "写入工作区文件",
+                "kind": "tool",
+                "tools": ["file_write"],
+                "success": "文件已按要求写入（可能需审批）",
             }
         )
 

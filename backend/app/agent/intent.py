@@ -37,6 +37,11 @@ _AGENT_HINTS = re.compile(
     r"查一下时间|看看时间|what\s*time|"
     # 联网 / 多步 / 产出
     r"联网|上网搜|搜一下网|多步|整理成表|画.*图|生成.*ppt|写.*脚本|"
+    # 文件读写（工作区 file_read / file_write）
+    r"写(入|到)?文件|保存(到|为)?文件|读取文件|读(一下)?文件|创建文件|"
+    r"写(入|到).{0,20}\.(txt|md|json|csv|log)|"
+    r"保存.{0,20}\.(txt|md|json|csv|log)|"
+    r"file[_ ]?(read|write)|write\s+(a\s+)?file|read\s+(a\s+)?file|"
     r"calculate|countdown|what\s*time|web.?search|multi[- ]?step"
     r")",
     re.IGNORECASE,
@@ -64,7 +69,7 @@ _INTENT_SYSTEM = """你是意图分类器。根据用户一句话，判断应走
 - reason: 不超过20字的中文理由
 
 规则：
-1. mode=agent：需要调用工具才能可靠回答。包括：精确当前时间/日期/星期推算、数值计算、联网搜索、多步任务、调用外部接口等。
+1. mode=agent：需要调用工具才能可靠回答。包括：精确当前时间/日期/星期推算、数值计算、联网搜索、读写工作区文件、多步任务、调用外部接口等。
 2. mode=chat：闲聊、常识问答、解释概念、或主要靠知识库检索即可回答（不必规划工具）。
 3. need_knowledge=true：回答可能依赖用户私有知识库/内部文档/公司制度等；闲聊、纯计算、纯问当前时间一般为 false。
 4. 不确定时：若明显要工具则 agent，否则 chat；need_knowledge 偏保守选 true（有内部资料时更稳）。

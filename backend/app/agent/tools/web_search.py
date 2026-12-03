@@ -1,7 +1,7 @@
-"""可选联网搜索工具（risk=external，默认走 HITL）。
+"""可选联网搜索工具（risk=read，默认不走 HITL）。
 
 优先 Tavily；其次自定义 WEB_SEARCH_* JSON API；最后回退 DuckDuckGo Instant Answer。
-与 http_request 一样属于外网访问，需人工审批后再执行。
+只读检索；需审批的外网写入/任意请求仍用 http_request。
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from .base import ToolContext, register
         },
         "required": ["query"],
     },
-    risk="external",
+    risk="read",
     timeout_seconds=20.0,
     idempotent=True,
 )

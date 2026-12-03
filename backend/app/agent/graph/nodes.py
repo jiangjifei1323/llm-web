@@ -10,7 +10,13 @@ from ... import db
 from ...llm import chat_with_tools_stream
 from ..planner import build_plan_llm, replan_llm
 from ..streaming import SYSTEM_PROMPT, DeltaCoalescer, dedupe_sources
-from ..tools import ToolContext, enabled_tools, needs_approval, get_tool
+from ..tools import (
+    ToolContext,
+    enabled_tools,
+    get_tool,
+    needs_approval,
+    needs_user_input,
+)
 from . import ops
 from .state import AgentState
 
@@ -214,12 +220,85 @@ def tools_node(state: AgentState) -> dict[str, Any]:
     tools_used = list(state.get("tools_used") or [])
     repeated_tool = bool(state.get("repeated_tool"))
 
+    def _finish_call(applied: dict[str, Any], *, fail: bool = False) -> dict[str, Any]:
+        nonlocal tool_fail_count, tool_call_count, repeated_tool
+        tool_call_count += 1
+        if name not in tools_used:
+            tools_used.append(name)
+        if fail or not applied.get("ok", True):
+            tool_fail_count += 1
+        observations.append(applied["summary"])
+        messages.append(applied["message"])
+        collected_sources.extend(applied.get("sources") or [])
+        next_idx = idx + 1
+        done = next_idx >= len(pending)
+        return {
+            "messages": messages,
+            "observations": observations,
+            "collected_sources": collected_sources,
+            "tool_fail_count": tool_fail_count,
+            "tool_call_count": tool_call_count,
+            "seen_signatures": seen_signatures,
+            "tools_used": tools_used,
+            "repeated_tool": repeated_tool,
+            "call_index": 0 if done else next_idx,
+            "pending_calls": [] if done else pending,
+            "stop": False,
+        }
+
+    # 向用户追问：interrupt 后把答复写成 tool observation
+    if needs_user_input(name):
+        question = str(args.get("question") or "").strip() or "请补充完成任务所需的信息"
+        options = args.get("options") if isinstance(args.get("options"), list) else []
+        resolution = interrupt(
+            {
+                "kind": "clarification",
+                "tool": name,
+                "name": name,
+                "question": question,
+                "options": options,
+                "context": args.get("context"),
+                "args": args,
+                "tool_call_id": call_id,
+                "id": call_id,
+                "remaining_calls": pending[idx + 1 :],
+            }
+        )
+        if not isinstance(resolution, dict):
+            resolution = {}
+        answer = str(resolution.get("answer") or "").strip()
+        if not answer:
+            applied = ops.apply_single_tool(
+                task_id=task_id,
+                task=task,
+                plan=plan,
+                call={"id": call_id, "name": name, "args": args},
+                args=args,
+                approved=False,
+                rejected=True,
+                reject_reason=resolution.get("reason") or "用户未提供补充信息",
+                ctx=ctx,
+            )
+            return _finish_call(applied, fail=True)
+        applied = ops.apply_ask_user_reply(
+            task_id=task_id,
+            plan=plan,
+            call={"id": call_id, "name": name, "args": args},
+            question=question,
+            answer=answer,
+        )
+        sig = f"{name}:{json.dumps(args, ensure_ascii=False, sort_keys=True)}"
+        if sig not in seen_signatures:
+            seen_signatures.append(sig)
+        return _finish_call(applied)
+
     approved = False
     if needs_approval(name):
         tool = get_tool(name)
         risk = tool.risk if tool else "external"
         resolution = interrupt(
             {
+                "kind": "approval",
                 "tool": name,
                 "name": name,
                 "args": args,
@@ -251,25 +330,7 @@ def tools_node(state: AgentState) -> dict[str, Any]:
                 reject_reason=resolution.get("reason"),
                 ctx=ctx,
             )
-            tool_fail_count += 1
-            tool_call_count += 1
-            observations.append(applied["summary"])
-            messages.append(applied["message"])
-            next_idx = idx + 1
-            done = next_idx >= len(pending)
-            return {
-                "messages": messages,
-                "observations": observations,
-                "collected_sources": collected_sources,
-                "tool_fail_count": tool_fail_count,
-                "tool_call_count": tool_call_count,
-                "seen_signatures": seen_signatures,
-                "tools_used": tools_used,
-                "repeated_tool": repeated_tool,
-                "call_index": 0 if done else next_idx,
-                "pending_calls": [] if done else pending,
-                "stop": False,
-            }
+            return _finish_call(applied, fail=True)
 
     sig = f"{name}:{json.dumps(args, ensure_ascii=False, sort_keys=True)}"
     if sig in seen_signatures:
@@ -286,30 +347,7 @@ def tools_node(state: AgentState) -> dict[str, Any]:
         approved=approved,
         ctx=ctx,
     )
-    tool_call_count += 1
-    if name not in tools_used:
-        tools_used.append(name)
-    if not applied["ok"]:
-        tool_fail_count += 1
-    observations.append(applied["summary"])
-    messages.append(applied["message"])
-    collected_sources.extend(applied["sources"])
-
-    next_idx = idx + 1
-    done = next_idx >= len(pending)
-    return {
-        "messages": messages,
-        "observations": observations,
-        "collected_sources": collected_sources,
-        "tool_fail_count": tool_fail_count,
-        "tool_call_count": tool_call_count,
-        "seen_signatures": seen_signatures,
-        "tools_used": tools_used,
-        "repeated_tool": repeated_tool,
-        "call_index": 0 if done else next_idx,
-        "pending_calls": [] if done else pending,
-        "stop": False,
-    }
+    return _finish_call(applied)
 
 
 def replan_gate_node(state: AgentState) -> dict[str, Any]:

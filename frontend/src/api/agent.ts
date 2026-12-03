@@ -33,6 +33,17 @@ export function resolveAgentApproval(
   })
 }
 
+export function resolveAgentClarification(
+  taskId: string,
+  body: { answer: string },
+): Promise<{ id: string; status: string }> {
+  return requestJson(`/api/agent/tasks/${taskId}/clarifications`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
 export function downloadAgentAudit(taskId: string): Promise<void> {
   const token = getToken()
   return fetch(`/api/agent/tasks/${taskId}/audit`, {
